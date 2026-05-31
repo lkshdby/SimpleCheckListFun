@@ -1,0 +1,16 @@
+{
+  "short_name": "Checklist",
+  "name": "Mishti Checklist",
+  "icons": [
+    {
+      "src": "/logo_pwa.png",
+      "type": "image/png",
+      "sizes": "512x512"
+    }
+  ],
+  "start_url": "/",
+  "background_color": "#FAF9F2",
+  "theme_color": "#FFA500",
+  "display": "standalone",
+  "orientation": "portrait"
+}

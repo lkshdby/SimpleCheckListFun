@@ -1,0 +1,38 @@
+@import url('https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap');
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Outfit", ui-sans-serif, system-ui, sans-serif;
+}
+
+/* Hide scrollbars globally to enforce 100% immersive viewport layout */
+body {
+  font-family: var(--font-sans);
+  background-color: #FAF9F5;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+  -webkit-touch-callout: none; /* Disable default tap-and-hold menus on iOS */
+  -webkit-user-select: none;   /* Disable copy/selection overlays */
+  user-select: none;
+}
+
+::-webkit-scrollbar {
+  display: none;
+}
+
+/* Custom Safe Area Insets supporting PWA immersive headers */
+.pt-safe {
+  padding-top: max(16px, env(safe-area-inset-top));
+}
+
+.pb-safe {
+  padding-bottom: max(16px, env(safe-area-inset-bottom));
+}
+
+.px-safe {
+  padding-left: max(16px, env(safe-area-inset-left));
+  padding-right: max(16px, env(safe-area-inset-right));
+}
+
