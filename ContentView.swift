@@ -7,7 +7,7 @@ struct ContentView: View {
 
     @State private var editingItem: ChecklistItem?
     @State private var editTitle: String = ""
-    @AppStorage("mainTitle") private var mainTitle: String = "Mishti Checklist"
+    @AppStorage("mainTitle") private var mainTitle: String = "Ron's Checklist"
     @State private var isEditingMainTitle = false
     @State private var showCelebration = false
 

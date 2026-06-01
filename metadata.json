@@ -1,6 +1,6 @@
 {
-  "name": "Mishti Checklist",
-  "description": "A beautiful, child-friendly 18-task daily checklist app optimized as a standalone PWA for iPad with safety backup and celebration features.",
+  "name": "Ron's Checklist",
+  "description": "A beautiful, clean 12-task daily checklist app with safety backup, animation, and automatic daily theme highlights.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

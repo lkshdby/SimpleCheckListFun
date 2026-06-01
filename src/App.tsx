@@ -341,7 +341,7 @@ function ChecklistCell({ item, theme, onToggle, onEdit }: CellProps) {
 
 export default function App() {
   // Config state
-  const [mainTitle, setMainTitle] = useState<string>("Mishti Checklist");
+  const [mainTitle, setMainTitle] = useState<string>("Ron's Checklist");
   const [items, setItems] = useState<ChecklistItem[]>([]);
   const [themeColorIndex, setThemeColorIndex] = useState<number>(0);
   const [showCelebration, setShowCelebration] = useState(false);
@@ -620,7 +620,7 @@ export default function App() {
           <Settings size={13} />
           Settings & Backup
         </button>
-        <div>✨ Mishti Applet</div>
+        <div>✨ Ron's Applet</div>
       </footer>
 
       {/* ========================================================================= */}
@@ -670,7 +670,7 @@ export default function App() {
                     type="text"
                     value={mainTitleDraft}
                     onChange={(e) => setMainTitleDraft(e.target.value)}
-                    placeholder="E.g. Mishti Checklist"
+                    placeholder="E.g. Ron's Checklist"
                     className="flex-1 px-4 py-3 rounded-2xl bg-white border border-neutral-100 shadow-sm text-neutral-800 font-medium focus:outline-none focus:ring-2 focus:ring-neutral-200"
                   />
                   <button
