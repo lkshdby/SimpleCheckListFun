@@ -172,12 +172,16 @@ function ConfettiCanvas() {
 interface CellProps {
   key?: string;
   item: ChecklistItem;
+  index: number;
   theme: ThemeColor;
   onToggle: () => void;
   onEdit: () => void;
+  onSwap: (fromIndex: number, toIndex: number) => void;
+  activeDragId: string | null;
+  setActiveDragId: (id: string | null) => void;
 }
 
-function ChecklistCell({ item, theme, onToggle, onEdit }: CellProps) {
+function ChecklistCell({ item, index, theme, onToggle, onEdit, onSwap, activeDragId, setActiveDragId }: CellProps) {
   const isPlace = checkPlaceholder(item.title);
   const rootRef = useRef<HTMLDivElement | null>(null);
 
@@ -185,6 +189,10 @@ function ChecklistCell({ item, theme, onToggle, onEdit }: CellProps) {
   const [isHolding, setIsHolding] = useState(false);
   const holdStartRef = useRef<number | null>(null);
   const holdTimerRef = useRef<NodeJS.Timeout | null>(null);
+
+  // States to track pointer-based movement reordering
+  const [isDragging, setIsDragging] = useState(false);
+  const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
 
   const startCoords = useRef({ x: 0, y: 0 });
 
@@ -224,51 +232,140 @@ function ChecklistCell({ item, theme, onToggle, onEdit }: CellProps) {
       clearTimeout(holdTimerRef.current);
     }
     
+    if (isDragging) {
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch (err) {
+        console.error(err);
+      }
+      setIsDragging(false);
+      setActiveDragId(null);
+      setDragOffset({ x: 0, y: 0 });
+    }
+    
     setIsHolding(false);
     holdStartRef.current = null;
   };
 
   const handleMove = (e: React.PointerEvent) => {
     if (!holdStartRef.current) return;
-    const dx = Math.abs(e.clientX - startCoords.current.x);
-    const dy = Math.abs(e.clientY - startCoords.current.y);
-    if (dx > 12 || dy > 12) {
+    const dx = e.clientX - startCoords.current.x;
+    const dy = e.clientY - startCoords.current.y;
+    const dist = Math.sqrt(dx * dx + dy * dy);
+
+    // Cancel edit hold timer if moved more than 8px
+    if (dist > 8) {
       if (holdTimerRef.current) {
         clearTimeout(holdTimerRef.current);
+        holdTimerRef.current = null;
       }
       setIsHolding(false);
-      holdStartRef.current = null;
+    }
+
+    // Initiate drag if moved more than 15px and we haven't started dragging and no other cell is dragging
+    if (dist > 15 && !isDragging && activeDragId === null) {
+      setIsDragging(true);
+      setActiveDragId(item.id);
+      playHaptic("medium");
+      
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch (err) {
+        console.error(err);
+      }
+    }
+
+    if (isDragging) {
+      setDragOffset({ x: dx, y: dy });
+
+      // Live collision check using document.elementFromPoint
+      const element = document.elementFromPoint(e.clientX, e.clientY);
+      if (element) {
+        const cell = element.closest("[data-index]");
+        if (cell) {
+          const targetIndexAttr = cell.getAttribute("data-index");
+          if (targetIndexAttr !== null) {
+            const targetIndex = parseInt(targetIndexAttr, 10);
+            if (targetIndex !== index) {
+              // Perfect bounding client adjustments to avoid Jumps
+              const rectFrom = rootRef.current?.getBoundingClientRect();
+              const rectTo = cell.getBoundingClientRect();
+              if (rectFrom && rectTo) {
+                const shiftX = rectTo.left - rectFrom.left;
+                const shiftY = rectTo.top - rectFrom.top;
+                startCoords.current.x += shiftX;
+                startCoords.current.y += shiftY;
+              }
+              onSwap(index, targetIndex);
+            }
+          }
+        }
+      }
     }
   };
 
-  const handleCancel = () => {
+  const handleCancel = (e: React.PointerEvent) => {
     if (holdTimerRef.current) {
       clearTimeout(holdTimerRef.current);
     }
+    
+    if (isDragging) {
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch (err) {
+        console.error(err);
+      }
+      setIsDragging(false);
+      setActiveDragId(null);
+      setDragOffset({ x: 0, y: 0 });
+    }
+    
     setIsHolding(false);
     holdStartRef.current = null;
   };
 
+  // Compile visual animation properties
+  const animationTarget: any = {
+    x: isDragging ? dragOffset.x : 0,
+    y: isDragging ? dragOffset.y : 0,
+    scale: isDragging ? 1.05 : isHolding ? 0.96 : 1.0,
+    zIndex: isDragging ? 50 : 10,
+    boxShadow: isDragging 
+      ? "0 25px 50px -12px rgba(0, 0, 0, 0.25)" 
+      : isHolding 
+        ? "0 4px 12px rgba(0, 0, 0, 0.02)" 
+        : "0 8px 30px rgba(0, 0, 0, 0.04)",
+  };
+
+  if (!isDragging && !isHolding) {
+    if (animateTrigger > 0) {
+      if (isCompleted) {
+        animationTarget.scale = [1, 1.05, 0.97, 1.015, 1];
+        animationTarget.rotate = [0, -1.2, 1.2, -0.6, 0.6, 0];
+      } else {
+        animationTarget.scale = [1, 0.94, 1.01, 1];
+      }
+    }
+  }
+
+  const transitionTarget = isDragging
+    ? { type: "spring", stiffness: 1200, damping: 55, mass: 0.08 }
+    : { type: "spring", stiffness: 350, damping: 25 };
+
   return (
     <motion.div
       ref={rootRef}
-      animate={animateTrigger > 0 ? (isCompleted ? {
-        scale: [1, 1.05, 0.97, 1.015, 1],
-        rotate: [0, -1.2, 1.2, -0.6, 0.6, 0],
-      } : {
-        scale: [1, 0.94, 1.01, 1],
-      }) : undefined}
-      transition={{
-        duration: 0.38,
-        ease: "easeInOut"
-      }}
-      className={`relative flex flex-col landscape:flex-row items-center justify-between landscape:justify-start py-4 sm:py-5 px-3 landscape:py-2.5 landscape:px-4 rounded-[22px] select-none transition-[background-color,border-color,box-shadow,filter] duration-300 h-full w-full touch-none
+      layout="position"
+      data-index={index}
+      animate={animationTarget}
+      transition={transitionTarget}
+      className={`relative flex flex-col landscape:flex-row items-center justify-between landscape:justify-start py-4 sm:py-5 px-3 landscape:py-2.5 landscape:px-4 rounded-[22px] select-none transition-[background-color,border-color,filter] duration-300 h-full w-full touch-none
         ${isPlace 
           ? "bg-[#9E9E9E]/[0.02] opacity-70 border-[3px] border-dashed border-gray-200" 
-          : "bg-white shadow-[0_8px_30px_rgba(0,0,0,0.04)] active:shadow-sm"
+          : "bg-white"
         }
         ${!isPlace && item.isCompleted ? "border-[3px]" : "border-[3px] border-transparent"}
-        ${isHolding ? "scale-[0.96] filter brightness-95" : "scale-100 hover:scale-[1.01]"}
+        ${activeDragId && activeDragId !== item.id ? "brightness-95 opacity-55 saturate-50 blur-[0.4px]" : "brightness-100 opacity-100"}
       `}
       style={{
         borderColor: !isPlace && item.isCompleted ? theme.primaryBorder : undefined,
@@ -345,6 +442,10 @@ export default function App() {
   const [items, setItems] = useState<ChecklistItem[]>([]);
   const [themeColorIndex, setThemeColorIndex] = useState<number>(0);
   const [showCelebration, setShowCelebration] = useState(false);
+
+  // Dragging and Reminders state
+  const [activeDragId, setActiveDragId] = useState<string | null>(null);
+  const [reminderEnabled, setReminderEnabled] = useState<boolean>(false);
 
   // Modal view states
   const [isEditingMainTitle, setIsEditingMainTitle] = useState(false);
@@ -447,7 +548,51 @@ export default function App() {
     }
 
     setThemeColorIndex(activeThemeIndex);
+
+    // 5. Active notification reminder state sync
+    const savedReminder = localStorage.getItem("reminderEnabled") === "true";
+    setReminderEnabled(savedReminder);
   }, []);
+
+  // Periodic 2-Hour reminder checking mechanism
+  useEffect(() => {
+    const checkAndTriggerReminder = () => {
+      const isReminderEnabled = localStorage.getItem("reminderEnabled") === "true";
+      if (!isReminderEnabled) return;
+
+      // Check if any active task (non-placeholder) has been completed today
+      const anyChecked = items.some(x => x.isCompleted && !checkPlaceholder(x.title));
+      if (anyChecked) {
+        return; // Safe skip if they checked off anything
+      }
+
+      const now = Date.now();
+      const lastReminderStr = localStorage.getItem("lastReminderTime");
+      const lastReminder = lastReminderStr ? parseInt(lastReminderStr, 10) : 0;
+      
+      const TWO_HOURS_MS = 2 * 60 * 60 * 1000;
+      
+      if (lastReminder === 0) {
+        // Initial setup index: anchor to start from now so it triggers 2 hours later
+        localStorage.setItem("lastReminderTime", String(now));
+        return;
+      }
+
+      if (now - lastReminder >= TWO_HOURS_MS) {
+        if ("Notification" in window && Notification.permission === "granted") {
+          new Notification("Ron's Checklist Reminder ⏰", {
+            body: "Hey there! You haven't checked off any tasks yet today. Let's secure some wins! 💪",
+            icon: "/logo_pwa.png",
+          });
+          localStorage.setItem("lastReminderTime", String(now));
+        }
+      }
+    };
+
+    checkAndTriggerReminder();
+    const interval = setInterval(checkAndTriggerReminder, 65000); // Check every ~65 seconds
+    return () => clearInterval(interval);
+  }, [items]);
 
   // Save checklist task updates
   const saveItems = (updated: ChecklistItem[]) => {
@@ -500,6 +645,59 @@ export default function App() {
       setTimeout(() => {
         setShowCelebration(false);
       }, 3000);
+    }
+  };
+
+  // Drag and Drop card swaps reordering
+  const handleSwap = useCallback((fromIndex: number, toIndex: number) => {
+    setItems((prevItems) => {
+      const next = [...prevItems];
+      const temp = next[fromIndex];
+      next[fromIndex] = next[toIndex];
+      next[toIndex] = temp;
+      
+      const updated = next.map((item, idx) => ({
+        ...item,
+        orderIndex: idx,
+      }));
+      
+      localStorage.setItem("mishtiChecklistItems", JSON.stringify(updated));
+      return updated;
+    });
+    
+    playHaptic("medium");
+  }, []);
+
+  // Standard indicator reminder alert registration
+  const handleToggleReminder = async () => {
+    if (!("Notification" in window)) {
+      alert("⚠️ Sorry, your web browser does not support notification reminders.");
+      return;
+    }
+
+    const nextVal = !reminderEnabled;
+    if (nextVal) {
+      let permission = Notification.permission;
+      if (permission !== "granted") {
+        permission = await Notification.requestPermission();
+      }
+
+      if (permission === "granted") {
+        setReminderEnabled(true);
+        localStorage.setItem("reminderEnabled", "true");
+        localStorage.setItem("lastReminderTime", String(Date.now()));
+        
+        // Show immediate feedback notification
+        new Notification("Checklist Reminders Active! ⏰", {
+          body: "Awesome! You will be reminded every 2 hours if you have no active task progress.",
+          icon: "/logo_pwa.png",
+        });
+      } else {
+        alert("⚠️ Please enable notification permission in your browser/PWA settings to turn reminders on.");
+      }
+    } else {
+      setReminderEnabled(false);
+      localStorage.setItem("reminderEnabled", "false");
     }
   };
 
@@ -591,16 +789,20 @@ export default function App() {
       {/* Grid of exactly 4 rows x 3 columns */}
       <main className="flex-1 min-h-0 w-full max-w-5xl mx-auto px-4 sm:px-6 pb-4 sm:pb-6 overflow-hidden">
         <div className="grid grid-cols-3 grid-rows-4 gap-2 sm:gap-3 landscape:gap-1.5 w-full h-full pb-safe">
-          {items.slice(0, 12).map((item) => (
+          {items.slice(0, 12).map((item, idx) => (
             <ChecklistCell
               key={item.id}
               item={item}
+              index={idx}
               theme={activeTheme}
               onToggle={() => handleToggle(item)}
               onEdit={() => {
                 setEditTitle(item.title);
                 setEditingItem(item);
               }}
+              onSwap={handleSwap}
+              activeDragId={activeDragId}
+              setActiveDragId={setActiveDragId}
             />
           ))}
         </div>
@@ -692,6 +894,34 @@ export default function App() {
                 <p className="text-[12.5px] font-medium text-neutral-600 leading-normal">
                   A gorgeous highlight color is automatically picked at random every morning! We make sure the color never repeats the next day to keep your experience fresh and exciting.
                 </p>
+              </div>
+
+              {/* Reminders Section */}
+              <div className="flex flex-col gap-2">
+                <label className="text-[13px] font-semibold uppercase text-neutral-400 tracking-wider">
+                  ⏰ Reminders
+                </label>
+                <div className="flex items-center justify-between p-4 rounded-2xl bg-white border border-neutral-100 shadow-sm">
+                  <div className="flex flex-col gap-0.5 max-w-[75%] font-sans">
+                    <span className="text-[14px] font-bold text-neutral-800">2-Hour Idle Alert</span>
+                    <p className="text-[11.5px] text-neutral-500 leading-normal font-sans">
+                      Reminds you every 2 hours if you haven't checked any tasks off your list yet today.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleToggleReminder}
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none
+                      ${reminderEnabled ? "bg-neutral-800" : "bg-neutral-200"}
+                    `}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out
+                        ${reminderEnabled ? "translate-x-5" : "translate-x-0"}
+                      `}
+                    />
+                  </button>
+                </div>
               </div>
 
               {/* Safety, Backup, Reset control items */}
