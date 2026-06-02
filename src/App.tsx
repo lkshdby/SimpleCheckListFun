@@ -253,8 +253,8 @@ function ChecklistCell({ item, index, theme, onToggle, onEdit, onSwap, activeDra
     const dy = e.clientY - startCoords.current.y;
     const dist = Math.sqrt(dx * dx + dy * dy);
 
-    // Cancel edit hold timer if moved more than 8px
-    if (dist > 8) {
+    // Cancel edit hold timer if moved more than 6px
+    if (dist > 6) {
       if (holdTimerRef.current) {
         clearTimeout(holdTimerRef.current);
         holdTimerRef.current = null;
@@ -262,8 +262,8 @@ function ChecklistCell({ item, index, theme, onToggle, onEdit, onSwap, activeDra
       setIsHolding(false);
     }
 
-    // Initiate drag if moved more than 15px and we haven't started dragging and no other cell is dragging
-    if (dist > 15 && !isDragging && activeDragId === null) {
+    // Initiate drag if moved more than 8px and we haven't started dragging and no other cell is dragging
+    if (dist > 8 && !isDragging && activeDragId === null) {
       setIsDragging(true);
       setActiveDragId(item.id);
       playHaptic("medium");
@@ -279,7 +279,19 @@ function ChecklistCell({ item, index, theme, onToggle, onEdit, onSwap, activeDra
       setDragOffset({ x: dx, y: dy });
 
       // Live collision check using document.elementFromPoint
-      const element = document.elementFromPoint(e.clientX, e.clientY);
+      // To prevent hit-testing the dragging card itself, we temporarily set pointerEvents to "none" 
+      // on the dragging container. This guarantees we get the element physically positioned behind it.
+      let element: Element | null = null;
+      const currentEl = rootRef.current;
+      if (currentEl) {
+        const originalPE = currentEl.style.pointerEvents;
+        currentEl.style.pointerEvents = "none";
+        element = document.elementFromPoint(e.clientX, e.clientY);
+        currentEl.style.pointerEvents = originalPE;
+      } else {
+        element = document.elementFromPoint(e.clientX, e.clientY);
+      }
+
       if (element) {
         const cell = element.closest("[data-index]");
         if (cell) {
