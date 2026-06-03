@@ -360,9 +360,19 @@ function ChecklistCell({ item, index, theme, onToggle, onEdit, onSwap, activeDra
     }
   }
 
-  const transitionTarget = isDragging
+  const transitionTarget: any = isDragging
     ? { type: "spring", stiffness: 1200, damping: 55, mass: 0.08 }
-    : { type: "spring", stiffness: 350, damping: 25 };
+    : { 
+        type: "spring", 
+        stiffness: 350, 
+        damping: 25,
+        scale: (!isDragging && !isHolding && animateTrigger > 0)
+          ? { type: "tween", duration: 0.38, ease: "easeInOut" }
+          : { type: "spring", stiffness: 350, damping: 25 },
+        rotate: (!isDragging && !isHolding && animateTrigger > 0)
+          ? { type: "tween", duration: 0.38, ease: "easeInOut" }
+          : { type: "spring", stiffness: 350, damping: 25 }
+      };
 
   return (
     <motion.div
