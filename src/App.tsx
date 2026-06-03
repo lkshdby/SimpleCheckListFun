@@ -592,7 +592,7 @@ export default function App() {
 
       if (now - lastReminder >= TWO_HOURS_MS) {
         if ("Notification" in window && Notification.permission === "granted") {
-          new Notification("Ron's Checklist Reminder ⏰", {
+          new Notification(`${mainTitle} Reminder ⏰`, {
             body: "Hey there! You haven't checked off any tasks yet today. Let's secure some wins! 💪",
             icon: "/logo_pwa.png",
           });
@@ -604,7 +604,7 @@ export default function App() {
     checkAndTriggerReminder();
     const interval = setInterval(checkAndTriggerReminder, 65000); // Check every ~65 seconds
     return () => clearInterval(interval);
-  }, [items]);
+  }, [items, mainTitle]);
 
   // Save checklist task updates
   const saveItems = (updated: ChecklistItem[]) => {
@@ -700,7 +700,7 @@ export default function App() {
         localStorage.setItem("lastReminderTime", String(Date.now()));
         
         // Show immediate feedback notification
-        new Notification("Checklist Reminders Active! ⏰", {
+        new Notification(`${mainTitle} Reminders Active! ⏰`, {
           body: "Awesome! You will be reminded every 2 hours if you have no active task progress.",
           icon: "/logo_pwa.png",
         });
