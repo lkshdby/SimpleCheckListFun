@@ -364,7 +364,7 @@ function ChecklistCell({
       onDragStart={handleDragStart}
       onDrag={handleDrag}
       onDragEnd={handleDragEnd}
-      className={`relative flex flex-col landscape:flex-row items-center justify-between landscape:justify-start py-4 sm:py-5 px-3 landscape:py-2.5 landscape:px-4 rounded-[22px] select-none transition-[background-color,border-color,filter] duration-300 h-full w-full touch-none
+      className={`relative flex flex-col landscape:flex-row items-center justify-between landscape:justify-start py-4 sm:py-5 px-3 landscape:py-4 landscape:px-4 rounded-[22px] select-none transition-[background-color,border-color,filter] duration-300 h-full w-full touch-none
         ${isPlace 
           ? "bg-[#9E9E9E]/[0.02] opacity-70 border-[3px] border-dashed border-gray-200" 
           : isHoveredTarget
@@ -393,7 +393,7 @@ function ChecklistCell({
             e.stopPropagation();
             onToggle();
           }}
-          className={`flex items-center justify-center rounded-full w-5.5 h-5.5 sm:w-6.5 sm:h-6.5 landscape:w-5 landscape:h-5 transition-all duration-200 shadow-sm
+          className={`flex items-center justify-center rounded-full w-5.5 h-5.5 sm:w-6.5 sm:h-6.5 landscape:w-5 landscape:h-5 sm:landscape:w-6.5 sm:landscape:h-6.5 transition-all duration-200 shadow-sm
             ${item.isCompleted 
               ? `${theme.accentClass} text-white scale-110 shadow-md` 
               : isPlace 
@@ -407,9 +407,9 @@ function ChecklistCell({
           }}
         >
           {item.isCompleted ? (
-            <Check size={11} className="stroke-[3.5] landscape:scale-95" />
+            <Check size={11} className="stroke-[3.5] landscape:scale-95 sm:landscape:scale-100" />
           ) : !isPlace ? (
-            <Check size={8.5} className="stroke-[3] opacity-25 landscape:scale-95" />
+            <Check size={8.5} className="stroke-[3] opacity-25 landscape:scale-95 sm:landscape:scale-100" />
           ) : null}
         </button>
       </div>
@@ -417,7 +417,7 @@ function ChecklistCell({
       {/* Task text title */}
       <div className="flex-[1.5] landscape:flex-1 flex items-center justify-center landscape:justify-start w-full px-1 landscape:px-0 landscape:pl-3 min-w-0">
         <p
-          className={`text-[17px] sm:text-[18px] md:text-[19px] landscape:text-[16px] leading-tight select-none text-center landscape:text-left font-rounded font-medium break-words w-full
+          className={`text-[17px] sm:text-[18px] md:text-[19px] landscape:text-[16px] sm:landscape:text-[18px] leading-tight select-none text-center landscape:text-left font-rounded font-medium break-words w-full
             ${isPlace 
               ? "text-neutral-900/25 font-medium" 
               : item.isCompleted
@@ -775,7 +775,7 @@ export default function App() {
       <div className="absolute inset-0 bg-[#FAF9F5] opacity-5 pointer-events-none -z-10" />
 
       {/* Header Area */}
-      <header className="flex flex-col items-center justify-center text-center py-4 sm:py-5 landscape:py-2 px-4 shrink-0">
+      <header className="flex flex-col items-center justify-center text-center py-4 sm:py-5 landscape:py-2.5 sm:landscape:py-4 px-4 shrink-0">
         <button
           type="button"
           onClick={() => {
@@ -784,20 +784,20 @@ export default function App() {
           }}
           className="group flex items-center justify-center gap-2 px-5 py-1.5 rounded-2xl hover:bg-black/[0.03] transition-all"
         >
-          <h1 className="text-2xl sm:text-3xl md:text-3xl font-bold font-sans tracking-tight text-neutral-800 select-none landscape:text-xl">
+          <h1 className="text-2xl sm:text-3xl md:text-3xl font-bold font-sans tracking-tight text-neutral-800 select-none landscape:text-xl sm:landscape:text-3xl">
             {mainTitle}
           </h1>
           <Settings size={16} className="text-neutral-400 opacity-0 group-hover:opacity-100 transition-opacity" />
         </button>
 
-        <p className="text-[13px] sm:text-[14px] md:text-[15px] font-medium text-neutral-500/80 tracking-wide mt-0.5 select-none font-sans px-8 landscape:text-[12px] landscape:mt-0">
+        <p className="text-[13px] sm:text-[14px] md:text-[15px] font-medium text-neutral-500/80 tracking-wide mt-0.5 select-none font-sans px-8 landscape:text-[12px] sm:landscape:text-[14px] landscape:mt-0">
           {getEncouragementMessage()}
         </p>
       </header>
 
       {/* Grid of exactly 4 rows x 3 columns */}
-      <main className="flex-1 min-h-0 w-full max-w-5xl mx-auto px-4 sm:px-6 pb-4 sm:pb-6 overflow-hidden">
-        <div className="grid grid-cols-3 grid-rows-4 gap-2 sm:gap-3 landscape:gap-1.5 w-full h-full pb-safe">
+      <main className="flex-1 min-h-0 w-full max-w-5xl mx-auto px-4 sm:px-6 pb-4 sm:pb-6 landscape:pb-4 sm:landscape:pb-5 overflow-hidden">
+        <div className="grid grid-cols-3 grid-rows-4 gap-2 sm:gap-3 landscape:gap-3 sm:landscape:gap-3 w-full h-full pb-safe">
           {items.slice(0, 12).map((item, idx) => (
             <ChecklistCell
               key={item.id}
@@ -820,20 +820,18 @@ export default function App() {
       </main>
 
       {/* Immersive Bottom Helper bar for setting trigger */}
-      <footer className="w-full text-center py-3 px-6 pb-safe shrink-0 flex items-center justify-between text-neutral-400/40 text-[11px] font-sans">
-        <div>🔒 Offline First & Private</div>
+      <footer className="w-full text-center py-2 sm:py-3 px-6 pb-safe shrink-0 flex items-center justify-center text-neutral-400/40 text-[11px] font-sans landscape:py-2.5 sm:landscape:py-3">
         <button
           type="button"
           onClick={() => {
             setMainTitleDraft(mainTitle);
             setIsEditingMainTitle(true);
           }}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/[0.02] text-neutral-500 hover:bg-black/[0.05] active:scale-95 transition-all text-[12px] font-medium"
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/[0.01] hover:bg-black/[0.04] text-neutral-500 hover:text-neutral-700 active:scale-95 transition-all text-[12px] font-medium"
         >
           <Settings size={13} />
           Settings & Backup
         </button>
-        <div>✨ Ron's Applet</div>
       </footer>
 
       {/* ========================================================================= */}
