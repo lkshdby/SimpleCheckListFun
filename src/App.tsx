@@ -179,22 +179,31 @@ interface CellProps {
   onSwap: (fromIndex: number, toIndex: number) => void;
   activeDragId: string | null;
   setActiveDragId: (id: string | null) => void;
+  hoveredIndex: number | null;
+  setHoveredIndex: (idx: number | null) => void;
 }
 
-function ChecklistCell({ item, index, theme, onToggle, onEdit, onSwap, activeDragId, setActiveDragId }: CellProps) {
+function ChecklistCell({ 
+  item, 
+  index, 
+  theme, 
+  onToggle, 
+  onEdit, 
+  onSwap, 
+  activeDragId, 
+  setActiveDragId,
+  hoveredIndex,
+  setHoveredIndex
+}: CellProps) {
   const isPlace = checkPlaceholder(item.title);
   const rootRef = useRef<HTMLDivElement | null>(null);
 
-  // States to animate active hold behavior
+  // States to animate active hold behavior (long-press edit)
   const [isHolding, setIsHolding] = useState(false);
-  const holdStartRef = useRef<number | null>(null);
   const holdTimerRef = useRef<NodeJS.Timeout | null>(null);
 
-  // States to track pointer-based movement reordering
   const [isDragging, setIsDragging] = useState(false);
-  const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
-
-  const startCoords = useRef({ x: 0, y: 0 });
+  const hoveredIndexRef = useRef<number | null>(null);
 
   const isCompleted = item.isCompleted;
   const isFirstMount = useRef(true);
@@ -215,138 +224,105 @@ function ChecklistCell({ item, index, theme, onToggle, onEdit, onSwap, activeDra
     }
     
     setIsHolding(true);
-    holdStartRef.current = Date.now();
-    startCoords.current = { x: e.clientX, y: e.clientY };
 
     // Trigger edit after 600ms of uninterrupted press
     holdTimerRef.current = setTimeout(() => {
       playHaptic("heavy");
       onEdit();
       setIsHolding(false);
-      holdStartRef.current = null;
     }, 600);
   };
 
-  const handleEnd = (e: React.PointerEvent) => {
+  const handleEnd = () => {
     if (holdTimerRef.current) {
       clearTimeout(holdTimerRef.current);
     }
-    
-    if (isDragging) {
-      try {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      } catch (err) {
-        console.error(err);
-      }
-      setIsDragging(false);
-      setActiveDragId(null);
-      setDragOffset({ x: 0, y: 0 });
-    }
-    
     setIsHolding(false);
-    holdStartRef.current = null;
   };
 
-  const handleMove = (e: React.PointerEvent) => {
-    if (!holdStartRef.current) return;
-    const dx = e.clientX - startCoords.current.x;
-    const dy = e.clientY - startCoords.current.y;
-    const dist = Math.sqrt(dx * dx + dy * dy);
+  const handleCancel = () => {
+    if (holdTimerRef.current) {
+      clearTimeout(holdTimerRef.current);
+    }
+    setIsHolding(false);
+  };
 
-    // Cancel edit hold timer if moved more than 6px
-    if (dist > 6) {
-      if (holdTimerRef.current) {
-        clearTimeout(holdTimerRef.current);
-        holdTimerRef.current = null;
-      }
-      setIsHolding(false);
+  const handleDragStart = () => {
+    if (holdTimerRef.current) {
+      clearTimeout(holdTimerRef.current);
+    }
+    setIsHolding(false);
+    setIsDragging(true);
+    setActiveDragId(item.id);
+    playHaptic("medium");
+  };
+
+  const handleDrag = (_e: any, info: any) => {
+    const x = info.point.x;
+    const y = info.point.y;
+
+    let element: Element | null = null;
+    const currentEl = rootRef.current;
+    if (currentEl) {
+      const originalPE = currentEl.style.pointerEvents;
+      currentEl.style.pointerEvents = "none";
+      element = document.elementFromPoint(x, y);
+      currentEl.style.pointerEvents = originalPE;
+    } else {
+      element = document.elementFromPoint(x, y);
     }
 
-    // Initiate drag if moved more than 8px and we haven't started dragging and no other cell is dragging
-    if (dist > 8 && !isDragging && activeDragId === null) {
-      setIsDragging(true);
-      setActiveDragId(item.id);
-      playHaptic("medium");
-      
-      try {
-        e.currentTarget.setPointerCapture(e.pointerId);
-      } catch (err) {
-        console.error(err);
-      }
-    }
-
-    if (isDragging) {
-      setDragOffset({ x: dx, y: dy });
-
-      // Live collision check using document.elementFromPoint
-      // To prevent hit-testing the dragging card itself, we temporarily set pointerEvents to "none" 
-      // on the dragging container. This guarantees we get the element physically positioned behind it.
-      let element: Element | null = null;
-      const currentEl = rootRef.current;
-      if (currentEl) {
-        const originalPE = currentEl.style.pointerEvents;
-        currentEl.style.pointerEvents = "none";
-        element = document.elementFromPoint(e.clientX, e.clientY);
-        currentEl.style.pointerEvents = originalPE;
-      } else {
-        element = document.elementFromPoint(e.clientX, e.clientY);
-      }
-
-      if (element) {
-        const cell = element.closest("[data-index]");
-        if (cell) {
-          const targetIndexAttr = cell.getAttribute("data-index");
-          if (targetIndexAttr !== null) {
-            const targetIndex = parseInt(targetIndexAttr, 10);
-            if (targetIndex !== index) {
-              // Perfect bounding client adjustments to avoid Jumps
-              const rectFrom = rootRef.current?.getBoundingClientRect();
-              const rectTo = cell.getBoundingClientRect();
-              if (rectFrom && rectTo) {
-                const shiftX = rectTo.left - rectFrom.left;
-                const shiftY = rectTo.top - rectFrom.top;
-                startCoords.current.x += shiftX;
-                startCoords.current.y += shiftY;
-              }
-              onSwap(index, targetIndex);
-            }
+    if (element) {
+      const cell = element.closest("[data-index]");
+      if (cell) {
+        const targetIndexAttr = cell.getAttribute("data-index");
+        if (targetIndexAttr !== null) {
+          const targetIndex = parseInt(targetIndexAttr, 10);
+          if (targetIndex !== index) {
+            hoveredIndexRef.current = targetIndex;
+            setHoveredIndex(targetIndex);
+            return;
           }
         }
       }
     }
+    hoveredIndexRef.current = null;
+    setHoveredIndex(null);
   };
 
-  const handleCancel = (e: React.PointerEvent) => {
-    if (holdTimerRef.current) {
-      clearTimeout(holdTimerRef.current);
+  const handleDragEnd = () => {
+    setIsDragging(false);
+    setActiveDragId(null);
+    
+    const finalTarget = hoveredIndexRef.current;
+    if (finalTarget !== null && finalTarget !== index) {
+      onSwap(index, finalTarget);
     }
     
-    if (isDragging) {
-      try {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      } catch (err) {
-        console.error(err);
-      }
-      setIsDragging(false);
-      setActiveDragId(null);
-      setDragOffset({ x: 0, y: 0 });
-    }
-    
-    setIsHolding(false);
-    holdStartRef.current = null;
+    hoveredIndexRef.current = null;
+    setHoveredIndex(null);
+    playHaptic("medium");
   };
+
+  const isHoveredTarget = hoveredIndex === index && activeDragId !== item.id;
 
   // Compile visual animation properties
   const animationTarget: any = {
-    x: isDragging ? dragOffset.x : 0,
-    y: isDragging ? dragOffset.y : 0,
-    scale: isDragging ? 1.05 : isHolding ? 0.96 : 1.0,
-    zIndex: isDragging ? 50 : 10,
+    scale: isDragging 
+      ? 1.06 
+      : isHoveredTarget 
+        ? 0.91 
+        : isHolding 
+          ? 0.95 
+          : 1.0,
+    zIndex: isDragging ? 50 : isHoveredTarget ? 20 : 10,
     boxShadow: isDragging 
-      ? "0 25px 50px -12px rgba(0, 0, 0, 0.25)" 
-      : isHolding 
-        ? "0 4px 12px rgba(0, 0, 0, 0.02)" 
-        : "0 8px 30px rgba(0, 0, 0, 0.04)",
+      ? "0 30px 60px -15px rgba(0, 0, 0, 0.3)" 
+      : isHoveredTarget
+        ? "inset 0 4px 12px rgba(0,0,0,0.06), 0 2px 4px rgba(0,0,0,0.01)"
+        : isHolding 
+          ? "0 4px 12px rgba(0, 0, 0, 0.02)" 
+          : "0 8px 30px rgba(0, 0, 0, 0.04)",
   };
 
   if (!isDragging && !isHolding) {
@@ -381,20 +357,30 @@ function ChecklistCell({ item, index, theme, onToggle, onEdit, onSwap, activeDra
       data-index={index}
       animate={animationTarget}
       transition={transitionTarget}
+      drag
+      dragConstraints={{ left: 0, right: 0, top: 0, bottom: 0 }}
+      dragElastic={0.9}
+      dragMomentum={false}
+      onDragStart={handleDragStart}
+      onDrag={handleDrag}
+      onDragEnd={handleDragEnd}
       className={`relative flex flex-col landscape:flex-row items-center justify-between landscape:justify-start py-4 sm:py-5 px-3 landscape:py-2.5 landscape:px-4 rounded-[22px] select-none transition-[background-color,border-color,filter] duration-300 h-full w-full touch-none
         ${isPlace 
           ? "bg-[#9E9E9E]/[0.02] opacity-70 border-[3px] border-dashed border-gray-200" 
-          : "bg-white"
+          : isHoveredTarget
+            ? "bg-neutral-100/60 border-[3px] border-dashed"
+            : "bg-white"
         }
-        ${!isPlace && item.isCompleted ? "border-[3px]" : "border-[3px] border-transparent"}
-        ${activeDragId && activeDragId !== item.id ? "brightness-95 opacity-55 saturate-50 blur-[0.4px]" : "brightness-100 opacity-100"}
+        ${!isPlace && item.isCompleted ? "border-[3px]" : isHoveredTarget ? "" : "border-[3px] border-transparent"}
+        ${activeDragId && activeDragId !== item.id && !isHoveredTarget ? "brightness-95 opacity-55 saturate-50 blur-[0.4px]" : "brightness-100 opacity-100"}
       `}
       style={{
-        borderColor: !isPlace && item.isCompleted ? theme.primaryBorder : undefined,
+        borderColor: isHoveredTarget 
+          ? theme.primary 
+          : (!isPlace && item.isCompleted ? theme.primaryBorder : undefined),
       }}
       onPointerDown={handleStart}
       onPointerUp={handleEnd}
-      onPointerMove={handleMove}
       onPointerCancel={handleCancel}
       onPointerLeave={handleCancel}
     >
@@ -468,6 +454,7 @@ export default function App() {
   // Dragging and Reminders state
   const [activeDragId, setActiveDragId] = useState<string | null>(null);
   const [reminderEnabled, setReminderEnabled] = useState<boolean>(false);
+  const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
 
   // Modal view states
   const [isEditingMainTitle, setIsEditingMainTitle] = useState(false);
@@ -825,6 +812,8 @@ export default function App() {
               onSwap={handleSwap}
               activeDragId={activeDragId}
               setActiveDragId={setActiveDragId}
+              hoveredIndex={hoveredIndex}
+              setHoveredIndex={setHoveredIndex}
             />
           ))}
         </div>
