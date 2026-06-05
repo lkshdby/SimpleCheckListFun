@@ -446,10 +446,20 @@ function ChecklistCell({
 
 export default function App() {
   // Config state
-  const [mainTitle, setMainTitle] = useState<string>("Ron's Checklist");
+  const [mainTitle, setMainTitle] = useState<string>(() => {
+    if (typeof window !== "undefined") {
+      return localStorage.getItem("mainTitle") || "Checklist";
+    }
+    return "Checklist";
+  });
   const [items, setItems] = useState<ChecklistItem[]>([]);
   const [themeColorIndex, setThemeColorIndex] = useState<number>(0);
   const [showCelebration, setShowCelebration] = useState(false);
+
+  // Sync document.title with the dynamic title
+  useEffect(() => {
+    document.title = mainTitle;
+  }, [mainTitle]);
 
   // Dragging and Reminders state
   const [activeDragId, setActiveDragId] = useState<string | null>(null);
@@ -881,7 +891,7 @@ export default function App() {
                     type="text"
                     value={mainTitleDraft}
                     onChange={(e) => setMainTitleDraft(e.target.value)}
-                    placeholder="E.g. Ron's Checklist"
+                    placeholder="E.g. Daily Checklist"
                     className="flex-1 px-4 py-3 rounded-2xl bg-white border border-neutral-100 shadow-sm text-neutral-800 font-medium focus:outline-none focus:ring-2 focus:ring-neutral-200"
                   />
                   <button
