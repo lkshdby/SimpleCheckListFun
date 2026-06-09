@@ -5,7 +5,7 @@
 
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { motion, AnimatePresence } from "motion/react";
-import { Check, Settings, X, Save, RefreshCw, Sparkles, HelpCircle } from "lucide-react";
+import { Check, Settings, X, Save, RefreshCw, Sparkles } from "lucide-react";
 
 // ============================================================================
 // Types & Defaults
@@ -46,6 +46,59 @@ const checkPlaceholder = (title: string): boolean => {
   const trimmed = title.trim();
   if (!trimmed) return true;
   return trimmed.toLowerCase().startsWith("task ") && trimmed.length <= 7;
+};
+
+const getPrimaryMessageWord = (title: string): string => {
+  if (!title) return "";
+  // Strip common emojis at the start/end
+  let clean = title.replace(/[\u{1F300}-\u{1F6FF}\u{1F900}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/gu, '').trim();
+  const words = clean.split(/\s+/).filter(Boolean);
+  if (words.length <= 3) {
+    return clean;
+  }
+  return words.slice(0, 3).join(" ") + "...";
+};
+
+const generateReminderBody = (items: ChecklistItem[]): string => {
+  const uncheckedRealTasks = (items || []).filter(item => {
+    if (item.isCompleted) return false;
+    const title = item.title ? item.title.trim() : "";
+    if (!title) return false;
+    const isPlaceholder = title.toLowerCase().startsWith("task ") && title.length <= 7;
+    return !isPlaceholder;
+  });
+
+  if (uncheckedRealTasks.length === 0) {
+    const fallbacks = [
+      "Let's lock in today's first win! Press & hold a block to customize your chores. 🎯",
+      "Ready to start the day? Open the app and setup your goals! 🚀",
+      "What's the game plan for today? Setup your checklist blocks! 🛠️"
+    ];
+    return fallbacks[Math.floor(Math.random() * fallbacks.length)];
+  }
+
+  const funnyTemplates = [
+    (t1: string, t2: string) => t2 
+      ? `Your '${t1}' and '${t2}' are not gonna do themselves, chop chop! 😉` 
+      : `Your '${t1}' is not gonna do itself, chop chop! 😉`,
+    (t1: string, t2: string) => t2 
+      ? `Yo! '${t1}' and '${t2}' are calling. Let's get them checked off! 🚀` 
+      : `Yo! '${t1}' is calling. Let's finish it and keep that streak! ⚡️`,
+    (t1: string, t2: string) => t2 
+      ? `Pssssst... '${t1}' and '${t2}' are lonely today. Let's tick them off! 🎯` 
+      : `Pssssst... '${t1}' is waiting for you. Ready to crush it? 💪`,
+    (t1: string, t2: string) => t2 
+      ? `No excuses! Let's lock in '${t1}' and '${t2}' to keep your momentum going! 🔥` 
+      : `No excuses! Let's lock in '${t1}' and dominate the day! 👑`,
+    (t1: string, t2: string) => t2 
+      ? `Your checklist is whispering: '${t1}' & '${t2}' are waiting! 🗣️` 
+      : `Your checklist is whispering: '${t1}' is waiting for you! 🤫`
+  ];
+
+  const t1 = getPrimaryMessageWord(uncheckedRealTasks[0].title);
+  const t2 = uncheckedRealTasks.length > 1 ? getPrimaryMessageWord(uncheckedRealTasks[1].title) : "";
+  const index = Math.floor(Math.random() * funnyTemplates.length);
+  return funnyTemplates[index](t1, t2);
 };
 
 const getEncouragementMessage = (): string => {
@@ -499,12 +552,7 @@ function ChecklistCell({
         </p>
       </div>
 
-      {/* Invisible prompt suggesting option to long press when holding */}
-      <div className="absolute top-2 right-2 flex items-center justify-center text-neutral-400 opacity-20 hover:opacity-100">
-        {!isPlace && (
-          <HelpCircle size={14} className="pointer-events-none" />
-        )}
-      </div>
+      {/* Invisible placeholder for safe spacing */}
     </motion.div>
   );
 }
@@ -772,8 +820,9 @@ export default function App() {
       
       if (now.getTime() - lastReminder >= TWO_HOURS_MS - 60000) {
         if ("Notification" in window && Notification.permission === "granted") {
+          const reminderBody = generateReminderBody(items);
           new Notification(`${mainTitle} Reminder ⏰`, {
-            body: "Hey there! You haven't checked off any tasks yet today. Let's secure some wins! 💪",
+            body: reminderBody,
             icon: "/logo_pwa.png",
           });
           const timeNow = now.getTime();
@@ -923,8 +972,13 @@ export default function App() {
   const handleSaveBackup = () => {
     const titlesArray = items.map((x) => x.title);
     localStorage.setItem("savedTaskTitles", JSON.stringify(titlesArray));
+    localStorage.setItem("saved_pos_streak", String(positiveStreak));
+    localStorage.setItem("saved_neg_streak", String(negativeStreak));
+    localStorage.setItem("saved_today_completed", String(todayCompleted));
+    localStorage.setItem("saved_base_pos_streak", String(basePosStreak));
+    localStorage.setItem("saved_base_neg_streak", String(baseNegStreak));
     setBackupData(titlesArray);
-    alert("🎉 Current task names saved to backup successfully!");
+    alert("🎉 Current task names and streak history saved to backup successfully!");
   };
 
   // Restore checklist title states from previous local backup
@@ -944,12 +998,50 @@ export default function App() {
     });
 
     saveItems(restored);
-    setTodayCompleted(false);
-    setPositiveStreak(basePosStreak);
-    setNegativeStreak(baseNegStreak);
-    localStorage.setItem("todayCompleted", "false");
 
-    alert("✨ List restored successfully from backup!");
+    // Read saved streak values if they exist
+    const savedPos = localStorage.getItem("saved_pos_streak");
+    const savedNeg = localStorage.getItem("saved_neg_streak");
+    const savedTodayComp = localStorage.getItem("saved_today_completed");
+    const savedBasePos = localStorage.getItem("saved_base_pos_streak");
+    const savedBaseNeg = localStorage.getItem("saved_base_neg_streak");
+
+    let restoredPos = positiveStreak;
+    let restoredNeg = negativeStreak;
+    let restoredToday = todayCompleted;
+    let restoredBasePos = basePosStreak;
+    let restoredBaseNeg = baseNegStreak;
+
+    if (savedPos !== null) {
+      restoredPos = parseInt(savedPos, 10);
+      setPositiveStreak(restoredPos);
+      localStorage.setItem("pos_streak", String(restoredPos));
+      setDBValue("pos_streak", restoredPos);
+    }
+    if (savedNeg !== null) {
+      restoredNeg = parseInt(savedNeg, 10);
+      setNegativeStreak(restoredNeg);
+      localStorage.setItem("neg_streak", String(restoredNeg));
+      setDBValue("neg_streak", restoredNeg);
+    }
+    if (savedTodayComp !== null) {
+      restoredToday = savedTodayComp === "true";
+      setTodayCompleted(restoredToday);
+      localStorage.setItem("todayCompleted", String(restoredToday));
+    } else {
+      setTodayCompleted(false);
+      localStorage.setItem("todayCompleted", "false");
+    }
+    if (savedBasePos !== null) {
+      restoredBasePos = parseInt(savedBasePos, 10);
+      setBasePosStreak(restoredBasePos);
+    }
+    if (savedBaseNeg !== null) {
+      restoredBaseNeg = parseInt(savedBaseNeg, 10);
+      setBaseNegStreak(restoredBaseNeg);
+    }
+
+    alert("✨ List and streak achievements restored successfully!");
   };
 
   // Safe Header Renaming form save

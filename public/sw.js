@@ -64,6 +64,63 @@ function setDBValue(key, value) {
   });
 }
 
+// Helper to extract a short, punchy task label
+function getPrimaryMessageWord(title) {
+  if (!title) return "";
+  // Strip common emojis at the start/end
+  let clean = title.replace(/[\u{1F300}-\u{1F6FF}\u{1F900}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/gu, '').trim();
+  const words = clean.split(/\s+/).filter(Boolean);
+  if (words.length <= 3) {
+    return clean;
+  }
+  return words.slice(0, 3).join(" ") + "...";
+}
+
+// Generate dynamic funny body based on unchecked tasks
+function generateReminderBody(items) {
+  const uncheckedRealTasks = (items || []).filter(item => {
+    if (item.isCompleted) return false;
+    const title = item.title ? item.title.trim() : "";
+    if (!title) return false;
+    // Check if it's a placeholder (e.g. "Task 1")
+    const isPlaceholder = title.toLowerCase().startsWith("task ") && title.length <= 7;
+    return !isPlaceholder;
+  });
+
+  if (uncheckedRealTasks.length === 0) {
+    // Fallback: no custom tasks defined, encourage customization!
+    const fallbacks = [
+      "Let's lock in today's first win! Press & hold a block to customize your chores. 🎯",
+      "Ready to start the day? Open the app and setup your goals! 🚀",
+      "What's the game plan for today? Setup your checklist blocks! 🛠️"
+    ];
+    return fallbacks[Math.floor(Math.random() * fallbacks.length)];
+  }
+
+  const funnyTemplates = [
+    (t1, t2) => t2 
+      ? `Your '${t1}' and '${t2}' are not gonna do themselves, chop chop! 😉` 
+      : `Your '${t1}' is not gonna do itself, chop chop! 😉`,
+    (t1, t2) => t2 
+      ? `Yo! '${t1}' and '${t2}' are calling. Let's get them checked off! 🚀` 
+      : `Yo! '${t1}' is calling. Let's finish it and keep that streak! ⚡️`,
+    (t1, t2) => t2 
+      ? `Pssssst... '${t1}' and '${t2}' are lonely today. Let's tick them off! 🎯` 
+      : `Pssssst... '${t1}' is waiting for you. Ready to crush it? 💪`,
+    (t1, t2) => t2 
+      ? `No excuses! Let's lock in '${t1}' and '${t2}' to keep your momentum going! 🔥` 
+      : `No excuses! Let's lock in '${t1}' and dominate the day! 👑`,
+    (t1, t2) => t2 
+      ? `Your checklist is whispering: '${t1}' & '${t2}' are waiting! 🗣️` 
+      : `Your checklist is whispering: '${t1}' is waiting for you! 🤫`
+  ];
+
+  const t1 = getPrimaryMessageWord(uncheckedRealTasks[0].title);
+  const t2 = uncheckedRealTasks.length > 1 ? getPrimaryMessageWord(uncheckedRealTasks[1].title) : "";
+  const index = Math.floor(Math.random() * funnyTemplates.length);
+  return funnyTemplates[index](t1, t2);
+}
+
 // Check activity rules and trigger local PWA background reminders
 async function checkAndTriggerBackgroundReminder() {
   const isEnabled = await getDBValue("reminderEnabled");
@@ -95,8 +152,11 @@ async function checkAndTriggerBackgroundReminder() {
   // Trigger every 2 hours (with a 2-minute margin for scheduling variations)
   if (now.getTime() - lastReminder >= TWO_HOURS_MS - 120000) {
     if (self.Notification && self.Notification.permission === "granted") {
+      const items = await getDBValue("items") || [];
+      const reminderText = generateReminderBody(items);
+      
       await self.registration.showNotification(`${mainTitle} Reminder ⏰`, {
-        body: "Hey there! You haven't checked off any tasks yet today. Let's secure some wins! 💪",
+        body: reminderText,
         icon: "/logo_pwa.png",
         badge: "/logo_pwa.png",
         tag: "checklist-activity-reminder",
