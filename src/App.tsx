@@ -61,6 +61,46 @@ const getEncouragementMessage = (): string => {
   }
 };
 
+interface StreakMessageDetails {
+  text: string;
+  accentClass: string;
+  icon: string;
+}
+
+const getStreakStatusMessage = (positiveStreak: number, negativeStreak: number): StreakMessageDetails => {
+  if (positiveStreak > 0) {
+    if (positiveStreak === 1) {
+      return { text: "1 day streak! Momentum starts here 🌱", accentClass: "text-orange-600 dark:text-orange-400 font-semibold", icon: "🌱" };
+    }
+    if (positiveStreak === 2) {
+      return { text: "2 days streak! Spark is fully lit ⚡️", accentClass: "text-orange-600 dark:text-orange-400 font-bold", icon: "⚡️" };
+    }
+    if (positiveStreak >= 3 && positiveStreak <= 5) {
+      return { text: `${positiveStreak} days streak! You're on fire! 🔥`, accentClass: "text-amber-600 dark:text-amber-500 font-extrabold", icon: "🔥" };
+    }
+    if (positiveStreak >= 6 && positiveStreak <= 9) {
+      return { text: `${positiveStreak} days streak! Unstoppable force! 🚀`, accentClass: "text-red-500 dark:text-red-400 font-extrabold", icon: "🚀" };
+    }
+    if (positiveStreak >= 10 && positiveStreak <= 19) {
+      return { text: `${positiveStreak} days legendary! Absolute masterclass 👑`, accentClass: "text-purple-600 dark:text-purple-400 font-extrabold tracking-wide", icon: "👑" };
+    }
+    if (positiveStreak >= 20 && positiveStreak <= 29) {
+      return { text: `${positiveStreak} days of pure titanium discipline 💎`, accentClass: "text-cyan-600 dark:text-cyan-400 font-extrabold tracking-wide", icon: "💎" };
+    }
+    return { text: `${positiveStreak} days god-tier! A galaxy of consistency 🌌`, accentClass: "text-indigo-600 dark:text-indigo-400 font-black tracking-wider", icon: "🌌" };
+  } else if (negativeStreak > 0) {
+    if (negativeStreak === 1) {
+      return { text: "1 day off. Perfect moment for a dynamic comeback! 💪", accentClass: "text-neutral-500/80 font-semibold", icon: "💪" };
+    }
+    if (negativeStreak === 2) {
+      return { text: "2 days quiet. Let's break the cycle and win today! 💥", accentClass: "text-neutral-500/90 font-semibold", icon: "💥" };
+    }
+    return { text: `${negativeStreak} days paused. The best fresh start begins right now! 🌅`, accentClass: "text-neutral-600 dark:text-neutral-400 font-bold", icon: "🌅" };
+  } else {
+    return { text: "0 days streak. Let's lock in today's first win! 🎯", accentClass: "text-neutral-400 dark:text-neutral-500 font-medium", icon: "🎯" };
+  }
+};
+
 // Custom tactile feedback trigger (Web Vibration API)
 const playHaptic = (intensity: "medium" | "heavy") => {
   if (typeof navigator !== "undefined" && navigator.vibrate) {
@@ -70,6 +110,35 @@ const playHaptic = (intensity: "medium" | "heavy") => {
       navigator.vibrate(35);
     }
   }
+};
+
+// IndexedDB Helper to persist and sync core states with the PWA Service Worker
+const setDBValue = (key: string, value: any): Promise<boolean> => {
+  return new Promise((resolve) => {
+    if (typeof indexedDB === "undefined") {
+      resolve(false);
+      return;
+    }
+    const request = indexedDB.open("checklist_db", 1);
+    request.onupgradeneeded = (e: any) => {
+      const db = e.target.result;
+      if (!db.objectStoreNames.contains("state")) {
+        db.createObjectStore("state");
+      }
+    };
+    request.onsuccess = (e: any) => {
+      const db = e.target.result;
+      try {
+        const transaction = db.transaction("state", "readwrite");
+        const store = transaction.objectStore("state");
+        store.put(value, key);
+        transaction.oncomplete = () => resolve(true);
+      } catch (err) {
+        resolve(false);
+      }
+    };
+    request.onerror = () => resolve(false);
+  });
 };
 
 // ============================================================================
@@ -475,7 +544,40 @@ export default function App() {
   // Safety backups
   const [backupData, setBackupData] = useState<string[]>([]);
 
+  // Streak states
+  const [positiveStreak, setPositiveStreak] = useState<number>(0);
+  const [negativeStreak, setNegativeStreak] = useState<number>(0);
+  const [todayCompleted, setTodayCompleted] = useState<boolean>(false);
+
+  // Baseline values (streaks prior to starting today's checklist tasks)
+  const [basePosStreak, setBasePosStreak] = useState<number>(0);
+  const [baseNegStreak, setBaseNegStreak] = useState<number>(0);
+
   const activeTheme = DAILY_THEMES[themeColorIndex] || DAILY_THEMES[0];
+
+  // Register PWA Service Worker for local offline reminder delivery
+  useEffect(() => {
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js")
+        .then((reg) => {
+          console.log("PWA Service Worker registered successfully:", reg);
+          
+          // Request Periodic Sync if supported by browser
+          if ("periodicSync" in reg) {
+            (reg as any).periodicSync.register("checklist-reminder-sync", {
+              minInterval: 2 * 60 * 60 * 1000 // Query every 2 hours
+            }).then(() => {
+              console.log("Periodic Sync registered successfully");
+            }).catch((err: any) => {
+              console.log("Periodic Sync registration skipped/failed:", err);
+            });
+          }
+        })
+        .catch((err) => {
+          console.error("Service Worker registration failed:", err);
+        });
+    }
+  }, []);
 
   // Load defaults & safety initializations
   useEffect(() => {
@@ -528,7 +630,11 @@ export default function App() {
 
     setItems(initialItems);
 
-    // 4. Daily Reset mechanism and selection of theme index
+    // 4. Load Streaks and calculate transitions on date alterations
+    let posStreak = parseInt(localStorage.getItem("pos_streak") || "0", 10);
+    let negStreak = parseInt(localStorage.getItem("neg_streak") || "0", 10);
+    let isCompletedTodayYet = localStorage.getItem("todayCompleted") === "true";
+
     const savedDateStr = localStorage.getItem("lastResetDate");
     const todayStr = new Date().toDateString();
 
@@ -551,7 +657,38 @@ export default function App() {
       setItems(resetItems);
       localStorage.setItem("mishtiChecklistItems", JSON.stringify(resetItems));
 
-      // b. Dynamic Daily Theme index selection (0-9) not repeating the previous day's selection
+      // b. Calculate positive/negative streaks on transition
+      if (savedDateStr) {
+        const dLast = new Date(savedDateStr);
+        const dToday = new Date(todayStr);
+        const msPerDay = 24 * 60 * 60 * 1000;
+        const dLastMidnight = new Date(dLast.getFullYear(), dLast.getMonth(), dLast.getDate());
+        const dTodayMidnight = new Date(dToday.getFullYear(), dToday.getMonth(), dToday.getDate());
+        const diffDays = Math.round((dTodayMidnight.getTime() - dLastMidnight.getTime()) / msPerDay);
+
+        if (diffDays === 1) {
+          // Exactly the next day
+          if (isCompletedTodayYet) {
+            posStreak += 1;
+            negStreak = 0;
+          } else {
+            negStreak += 1;
+            posStreak = 0;
+          }
+        } else if (diffDays > 1) {
+          // Missed one or multiple days entirely
+          posStreak = 0;
+          negStreak += diffDays;
+        }
+      }
+
+      // Reset todayCompleted on a new fresh date
+      isCompletedTodayYet = false;
+      localStorage.setItem("todayCompleted", "false");
+      localStorage.setItem("pos_streak", String(posStreak));
+      localStorage.setItem("neg_streak", String(negStreak));
+
+      // c. Dynamic Daily Theme index selection (0-9) not repeating the previous day's selection
       const previousIndex = activeThemeIndex;
       let newThemeIndex = Math.floor(Math.random() * DAILY_THEMES.length);
       if (DAILY_THEMES.length > 1) {
@@ -562,54 +699,92 @@ export default function App() {
       activeThemeIndex = newThemeIndex;
       localStorage.setItem("themeColorIndex", String(activeThemeIndex));
 
-      // c. Commit date stamp
+      // d. Commit date stamp
       localStorage.setItem("lastResetDate", todayStr);
     }
 
     setThemeColorIndex(activeThemeIndex);
 
+    // Sync streak states
+    setBasePosStreak(posStreak);
+    setBaseNegStreak(negStreak);
+    setTodayCompleted(isCompletedTodayYet);
+
+    if (isCompletedTodayYet) {
+      setPositiveStreak(posStreak + 1);
+      setNegativeStreak(0);
+    } else {
+      setPositiveStreak(posStreak);
+      setNegativeStreak(negStreak);
+    }
+
     // 5. Active notification reminder state sync
     const savedReminder = localStorage.getItem("reminderEnabled") === "true";
     setReminderEnabled(savedReminder);
+
+    // Initial Database Sync for Service Worker
+    setDBValue("reminderEnabled", savedReminder);
+    setDBValue("mainTitle", savedTitle || "Checklist");
+    setDBValue("items", initialItems);
+    setDBValue("pos_streak", isCompletedTodayYet ? posStreak + 1 : posStreak);
+    setDBValue("neg_streak", isCompletedTodayYet ? 0 : negStreak);
+    
+    const lastRemTime = localStorage.getItem("lastReminderTime") 
+      ? parseInt(localStorage.getItem("lastReminderTime")!, 10) 
+      : 0;
+    setDBValue("lastReminderTime", lastRemTime);
+
+    const lastActTime = localStorage.getItem("lastActivityTime")
+      ? parseInt(localStorage.getItem("lastActivityTime")!, 10)
+      : Date.now();
+    setDBValue("lastActivityTime", lastActTime);
+
   }, []);
 
-  // Periodic 2-Hour reminder checking mechanism
+  // Periodic Reminder Loop checking rules:
+  // Starts from 8:00 AM, alerts every 2 hours if no activity since 6:00 AM, stops after 9:00 PM
   useEffect(() => {
     const checkAndTriggerReminder = () => {
       const isReminderEnabled = localStorage.getItem("reminderEnabled") === "true";
       if (!isReminderEnabled) return;
 
-      // Check if any active task (non-placeholder) has been completed today
-      const anyChecked = items.some(x => x.isCompleted && !checkPlaceholder(x.title));
-      if (anyChecked) {
-        return; // Safe skip if they checked off anything
+      const now = new Date();
+      const currentHour = now.getHours();
+
+      // Alerts are only active starting from 8:00 AM up to 9:00 PM
+      if (currentHour < 8 || currentHour >= 21) {
+        return;
       }
 
-      const now = Date.now();
+      // Check for activity since 6:00 AM today
+      const sixAMToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 6, 0, 0, 0).getTime();
+      const lastActivityStr = localStorage.getItem("lastActivityTime");
+      const lastActivity = lastActivityStr ? parseInt(lastActivityStr, 10) : 0;
+
+      if (lastActivity >= sixAMToday) {
+        return; // Skip if they performed activity since 6:00 AM today
+      }
+
       const lastReminderStr = localStorage.getItem("lastReminderTime");
       const lastReminder = lastReminderStr ? parseInt(lastReminderStr, 10) : 0;
       
       const TWO_HOURS_MS = 2 * 60 * 60 * 1000;
       
-      if (lastReminder === 0) {
-        // Initial setup index: anchor to start from now so it triggers 2 hours later
-        localStorage.setItem("lastReminderTime", String(now));
-        return;
-      }
-
-      if (now - lastReminder >= TWO_HOURS_MS) {
+      if (now.getTime() - lastReminder >= TWO_HOURS_MS - 60000) {
         if ("Notification" in window && Notification.permission === "granted") {
           new Notification(`${mainTitle} Reminder ⏰`, {
             body: "Hey there! You haven't checked off any tasks yet today. Let's secure some wins! 💪",
             icon: "/logo_pwa.png",
           });
-          localStorage.setItem("lastReminderTime", String(now));
+          const timeNow = now.getTime();
+          localStorage.setItem("lastReminderTime", String(timeNow));
+          setDBValue("lastReminderTime", timeNow);
         }
       }
     };
 
     checkAndTriggerReminder();
-    const interval = setInterval(checkAndTriggerReminder, 65000); // Check every ~65 seconds
+    const interval = setInterval(checkAndTriggerReminder, 60000); // Check precisely every minute
     return () => clearInterval(interval);
   }, [items, mainTitle]);
 
@@ -617,6 +792,11 @@ export default function App() {
   const saveItems = (updated: ChecklistItem[]) => {
     setItems(updated);
     localStorage.setItem("mishtiChecklistItems", JSON.stringify(updated));
+    setDBValue("items", updated);
+
+    const now = Date.now();
+    localStorage.setItem("lastActivityTime", String(now));
+    setDBValue("lastActivityTime", now);
   };
 
   // Toggle checklist check state
@@ -628,14 +808,9 @@ export default function App() {
 
     const updated = items.map((cell) => {
       if (cell.id === item.id) {
-        const nextCompleted = !cell.isCompleted;
-        // On completion, check if all tasks completed to trigger celebration
-        if (nextCompleted) {
-          setTimeout(() => checkAllCompleted(item.id), 120);
-        }
         return {
           ...cell,
-          isCompleted: nextCompleted,
+          isCompleted: !cell.isCompleted,
           lastUpdated: Date.now()
         };
       }
@@ -643,27 +818,46 @@ export default function App() {
     });
 
     saveItems(updated);
-  };
 
-  // Triggers beautiful sound / visual celebration if everything is checked
-  const checkAllCompleted = (justCompletedId: string) => {
-    // Collect non-placeholder items
-    const activeTasks = items.filter((x) => !checkPlaceholder(x.title));
-    
-    if (activeTasks.length === 0) return;
-
-    const allChecked = activeTasks.allSatisfy
-      ? activeTasks.allSatisfy((x) => x.id === justCompletedId || x.isCompleted)
-      : activeTasks.every((x) => x.id === justCompletedId || x.isCompleted);
+    // Recalculate completions & update positive/negative streaks in real-time
+    const activeTasks = updated.filter((x) => !checkPlaceholder(x.title));
+    const allChecked = activeTasks.length > 0 && activeTasks.every((x) => x.isCompleted);
 
     if (allChecked) {
-      playHaptic("heavy");
-      setShowCelebration(true);
+      if (!todayCompleted) {
+        playHaptic("heavy");
+        setShowCelebration(true);
+        setTodayCompleted(true);
 
-      // Auto dismiss modal feedback screen after 2.5 seconds
-      setTimeout(() => {
-        setShowCelebration(false);
-      }, 3000);
+        const newPos = basePosStreak + 1;
+        setPositiveStreak(newPos);
+        setNegativeStreak(0);
+
+        localStorage.setItem("todayCompleted", "true");
+        localStorage.setItem("pos_streak", String(newPos));
+        localStorage.setItem("neg_streak", "0");
+        
+        setDBValue("pos_streak", newPos);
+        setDBValue("neg_streak", 0);
+
+        // Auto dismiss modal celebration screen after 3 seconds
+        setTimeout(() => {
+          setShowCelebration(false);
+        }, 3000);
+      }
+    } else {
+      if (todayCompleted) {
+        setTodayCompleted(false);
+        setPositiveStreak(basePosStreak);
+        setNegativeStreak(baseNegStreak);
+
+        localStorage.setItem("todayCompleted", "false");
+        localStorage.setItem("pos_streak", String(basePosStreak));
+        localStorage.setItem("neg_streak", String(baseNegStreak));
+
+        setDBValue("pos_streak", basePosStreak);
+        setDBValue("neg_streak", baseNegStreak);
+      }
     }
   };
 
@@ -680,12 +874,12 @@ export default function App() {
         orderIndex: idx,
       }));
       
-      localStorage.setItem("mishtiChecklistItems", JSON.stringify(updated));
+      saveItems(updated);
       return updated;
     });
     
     playHaptic("medium");
-  }, []);
+  }, [basePosStreak, baseNegStreak, todayCompleted]);
 
   // Standard indicator reminder alert registration
   const handleToggleReminder = async () => {
@@ -704,11 +898,15 @@ export default function App() {
       if (permission === "granted") {
         setReminderEnabled(true);
         localStorage.setItem("reminderEnabled", "true");
-        localStorage.setItem("lastReminderTime", String(Date.now()));
+        setDBValue("reminderEnabled", true);
+        
+        const nowVal = Date.now();
+        localStorage.setItem("lastReminderTime", String(nowVal));
+        setDBValue("lastReminderTime", nowVal);
         
         // Show immediate feedback notification
         new Notification(`${mainTitle} Reminders Active! ⏰`, {
-          body: "Awesome! You will be reminded every 2 hours if you have no active task progress.",
+          body: "Awesome! You will be reminded every 2 hours starting at 8 AM if there is no activity.",
           icon: "/logo_pwa.png",
         });
       } else {
@@ -717,6 +915,7 @@ export default function App() {
     } else {
       setReminderEnabled(false);
       localStorage.setItem("reminderEnabled", "false");
+      setDBValue("reminderEnabled", false);
     }
   };
 
@@ -745,6 +944,11 @@ export default function App() {
     });
 
     saveItems(restored);
+    setTodayCompleted(false);
+    setPositiveStreak(basePosStreak);
+    setNegativeStreak(baseNegStreak);
+    localStorage.setItem("todayCompleted", "false");
+
     alert("✨ List restored successfully from backup!");
   };
 
@@ -785,7 +989,7 @@ export default function App() {
       <div className="absolute inset-0 bg-[#FAF9F5] opacity-5 pointer-events-none -z-10" />
 
       {/* Header Area */}
-      <header className="flex flex-col items-center justify-center text-center py-4 sm:py-5 landscape:py-2.5 sm:landscape:py-4 px-4 shrink-0">
+      <header className="flex flex-col items-center justify-center text-center py-3 sm:py-5 landscape:py-1.5 sm:landscape:py-4 px-4 shrink-0">
         <button
           type="button"
           onClick={() => {
@@ -800,9 +1004,24 @@ export default function App() {
           <Settings size={16} className="text-neutral-400 opacity-0 group-hover:opacity-100 transition-opacity" />
         </button>
 
-        <p className="text-[13px] sm:text-[14px] md:text-[15px] font-medium text-neutral-500/80 tracking-wide mt-0.5 select-none font-sans px-8 landscape:text-[12px] sm:landscape:text-[14px] landscape:mt-0">
-          {getEncouragementMessage()}
-        </p>
+        <div className="flex flex-row flex-wrap items-center justify-center mt-1 select-none font-sans px-4 gap-x-2 sm:gap-x-3 gap-y-0.5">
+          <p className="text-[12.5px] sm:text-[14px] md:text-[15px] font-medium text-neutral-500/80 tracking-wide">
+            {getEncouragementMessage()}
+          </p>
+
+          {/* Simple elegant bullet separator always visible */}
+          <span className="text-neutral-300 dark:text-neutral-700 font-sans text-[11px] sm:text-[13px]" aria-hidden="true">•</span>
+
+          {/* Streak Message */}
+          {(() => {
+            const streakDetails = getStreakStatusMessage(positiveStreak, negativeStreak);
+            return (
+              <p className={`text-[12.5px] sm:text-[14px] md:text-[15px] select-none tracking-wide ${streakDetails.accentClass}`}>
+                {streakDetails.text}
+              </p>
+            );
+          })()}
+        </div>
       </header>
 
       {/* Grid of exactly 4 rows x 3 columns */}
@@ -865,25 +1084,25 @@ export default function App() {
               animate={{ y: 0 }}
               exit={{ y: "100%" }}
               transition={{ type: "spring", damping: 24, stiffness: 220 }}
-              className="relative w-full max-w-lg bg-[#FAF9F5] rounded-t-[32px] p-6 shadow-2xl flex flex-col gap-6 z-10 pb-safe pb-8"
+              className="relative w-full max-w-md bg-[#FAF9F5] rounded-t-[28px] p-4 sm:p-5 shadow-2xl flex flex-col gap-3.5 z-10 pb-safe pb-6 max-h-[92dvh] overflow-y-auto"
             >
               {/* Header section drawer title */}
-              <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-                <h3 className="text-xl font-bold text-neutral-800 flex items-center gap-2">
-                  <Settings size={20} className={activeTheme.textClass} /> Settings
+              <div className="flex items-center justify-between border-b border-gray-100 pb-2">
+                <h3 className="text-lg font-bold text-neutral-800 flex items-center gap-1.5">
+                  <Settings size={18} className={activeTheme.textClass} /> Settings
                 </h3>
                 <button
                   type="button"
                   onClick={() => setIsEditingMainTitle(false)}
-                  className="p-1.5 rounded-full bg-neutral-100 text-neutral-500 hover:bg-neutral-200 transition"
+                  className="p-1 px-1.5 rounded-full bg-neutral-100 text-neutral-500 hover:bg-neutral-200 transition text-[11px] font-medium"
                 >
-                  <X size={18} />
+                  Close
                 </button>
               </div>
 
               {/* Input for Title amendment */}
-              <div className="flex flex-col gap-2">
-                <label className="text-[13px] font-semibold uppercase text-neutral-400 tracking-wider">
+              <div className="flex flex-col gap-1.5">
+                <label className="text-[11px] font-bold uppercase text-neutral-400 tracking-wider select-none">
                   App Header Title
                 </label>
                 <div className="flex gap-2">
@@ -891,88 +1110,94 @@ export default function App() {
                     type="text"
                     value={mainTitleDraft}
                     onChange={(e) => setMainTitleDraft(e.target.value)}
-                    placeholder="E.g. Daily Checklist"
-                    className="flex-1 px-4 py-3 rounded-2xl bg-white border border-neutral-100 shadow-sm text-neutral-800 font-medium focus:outline-none focus:ring-2 focus:ring-neutral-200"
+                    placeholder="Checklist Title"
+                    className="flex-1 px-3 py-2 rounded-xl bg-white border border-neutral-100 shadow-sm text-neutral-800 font-medium text-sm focus:outline-none focus:ring-1.5 focus:ring-neutral-200"
                   />
                   <button
                     type="button"
                     onClick={handleSaveAppTitle}
                     disabled={!mainTitleDraft.trim()}
-                    className="px-5 py-3 rounded-2xl bg-neutral-800 text-white font-medium hover:bg-neutral-900 active:scale-95 transition-all text-sm flex items-center gap-1.5 shadow"
+                    className="px-4 py-2 rounded-xl bg-neutral-800 text-white font-semibold hover:bg-neutral-900 active:scale-95 transition-all text-xs flex items-center gap-1 shadow shadow-neutral-800/20"
                   >
-                    <Save size={16} /> Save
+                    <Save size={13} /> Save
                   </button>
                 </div>
               </div>
 
-              {/* Themes adjustment settings description */}
-              <div className="flex flex-col gap-1 bg-neutral-100/40 p-4 rounded-2xl border border-neutral-100/60">
-                <span className="text-[12px] font-semibold uppercase text-neutral-400 tracking-wider">
-                  🎨 Daily Theme Accent
-                </span>
-                <p className="text-[12.5px] font-medium text-neutral-600 leading-normal">
-                  A gorgeous highlight color is automatically picked at random every morning! We make sure the color never repeats the next day to keep your experience fresh and exciting.
-                </p>
-              </div>
-
               {/* Reminders Section */}
-              <div className="flex flex-col gap-2">
-                <label className="text-[13px] font-semibold uppercase text-neutral-400 tracking-wider">
-                  ⏰ Reminders
+              <div className="flex flex-col gap-1.5">
+                <label className="text-[11px] font-bold uppercase text-neutral-400 tracking-wider select-none">
+                  ⏰ Alerts & Reminders
                 </label>
-                <div className="flex items-center justify-between p-4 rounded-2xl bg-white border border-neutral-100 shadow-sm">
-                  <div className="flex flex-col gap-0.5 max-w-[75%] font-sans">
-                    <span className="text-[14px] font-bold text-neutral-800">2-Hour Idle Alert</span>
-                    <p className="text-[11.5px] text-neutral-500 leading-normal font-sans">
-                      Reminds you every 2 hours if you haven't checked any tasks off your list yet today.
+                <div className="flex items-center justify-between p-3 rounded-xl bg-white border border-neutral-100 shadow-sm">
+                  <div className="flex flex-col gap-0.5 max-w-[70%] font-sans">
+                    <span className="text-[13px] font-bold text-neutral-800">2-Hour Idle Alert</span>
+                    <p className="text-[11px] text-neutral-500 leading-normal font-sans">
+                      Reminds you every 2 hours if no tasks are done today yet.
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={handleToggleReminder}
-                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none
+                    className={`relative inline-flex h-5.5 w-10 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none
                       ${reminderEnabled ? "bg-neutral-800" : "bg-neutral-200"}
                     `}
                   >
                     <span
-                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out
-                        ${reminderEnabled ? "translate-x-5" : "translate-x-0"}
+                      className={`pointer-events-none inline-block h-4.5 w-4.5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out
+                        ${reminderEnabled ? "translate-x-4.5" : "translate-x-0"}
                       `}
                     />
                   </button>
                 </div>
               </div>
 
-              {/* Safety, Backup, Reset control items */}
-              <div className="flex flex-col gap-3 pt-2">
-                <label className="text-[13px] font-semibold uppercase text-neutral-400 tracking-wider">
-                  Safety Backup & Recovery
-                </label>
-                <p className="text-[12px] text-neutral-400 leading-normal mb-1">
-                  Keep backup copies of your task list in case your browser cache is reset. Ideal for child checklist protection.
-                </p>
+              {/* Feature Information Cards (Streaks & Customization Help) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-amber-50/30 border border-amber-100/50 font-sans text-[11px] select-none">
+                <div className="flex flex-col gap-0.5">
+                  <span className="font-extrabold uppercase text-amber-800 text-[10.5px] tracking-wider flex items-center gap-1">
+                    🔥 Streaks Action
+                  </span>
+                  <p className="text-neutral-600 leading-relaxed">
+                    Complete all checklist tasks to progress. Unchecking a task rolls the streak back.
+                  </p>
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <span className="font-extrabold uppercase text-amber-800 text-[10.5px] tracking-wider flex items-center gap-1">
+                    ✏️ Customize Tasks
+                  </span>
+                  <p className="text-neutral-600 leading-relaxed">
+                    Press & hold (long touch) a square on the main screen to edit or rename it anytime.
+                  </p>
+                </div>
+              </div>
 
-                <div className="grid grid-cols-2 gap-3 font-sans">
+              {/* Safety, Backup, Reset control items */}
+              <div className="flex flex-col gap-1.5">
+                <label className="text-[11px] font-bold uppercase text-neutral-400 tracking-wider select-none">
+                  Backup & Restore
+                </label>
+                <div className="grid grid-cols-2 gap-2 font-sans">
                   <button
                     type="button"
                     onClick={handleSaveBackup}
-                    className="flex items-center justify-center gap-2 px-4 py-3 rounded-2xl bg-muted/60 border border-neutral-100 text-neutral-700 bg-white hover:bg-neutral-50 active:scale-95 transition-all text-sm font-semibold shadow-sm"
+                    className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-neutral-200 text-neutral-700 hover:bg-neutral-50 active:scale-95 transition-all text-xs font-semibold shadow-sm"
                   >
-                    <Save size={16} className="text-neutral-500" /> Backup List
+                    <Save size={13} className="text-neutral-500" /> Backup List
                   </button>
 
                   <button
                     type="button"
                     onClick={handleRestoreBackup}
                     disabled={backupData.length === 0}
-                    className={`flex items-center justify-center gap-2 px-4 py-3 rounded-2xl border text-sm font-semibold shadow-sm active:scale-95 transition-all
+                    className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold shadow-sm active:scale-95 transition-all
                       ${backupData.length === 0
                         ? "bg-neutral-50 text-neutral-300 border-neutral-100 cursor-not-allowed"
                         : "bg-orange-50/50 border-orange-100 text-orange-600 hover:bg-orange-100/50"
                       }
                     `}
                   >
-                    <RefreshCw size={15} className={backupData.length === 0 ? "text-neutral-200" : "text-orange-500"} /> Restore
+                    <RefreshCw size={12} className={backupData.length === 0 ? "text-neutral-200" : "text-orange-500"} /> Restore
                   </button>
                 </div>
               </div>
@@ -1002,7 +1227,7 @@ export default function App() {
               animate={{ y: 0 }}
               exit={{ y: "100%" }}
               transition={{ type: "spring", damping: 25, stiffness: 220 }}
-              className="relative w-full max-w-lg bg-[#FAF9F5] rounded-t-[32px] p-6 shadow-2xl flex flex-col gap-5 z-10 pb-safe pb-8"
+              className="relative w-full max-w-lg bg-[#FAF9F5] rounded-t-[32px] p-6 shadow-2xl flex flex-col gap-5 z-10 pb-safe pb-8 max-h-[88dvh] overflow-y-auto"
             >
               <div className="flex items-center justify-between border-b border-gray-100 pb-3">
                 <h3 className="text-xl font-bold text-neutral-800 flex items-center gap-2 font-sans">
@@ -1081,24 +1306,44 @@ export default function App() {
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.85, opacity: 0 }}
               transition={{ type: "spring", damping: 18, stiffness: 220 }}
-              className="relative w-full max-w-sm bg-white rounded-[35px] p-8 text-center shadow-[0_25px_60px_-15px_rgba(0,0,0,0.3)] z-10 flex flex-col items-center justify-center gap-4"
+              className="relative w-full max-w-sm bg-white rounded-[35px] p-6 sm:p-8 text-center shadow-[0_25px_60px_-15px_rgba(0,0,0,0.3)] z-10 flex flex-col items-center justify-center gap-3 sm:gap-4 max-h-[88dvh] overflow-y-auto"
             >
               {/* Pulsing Sparkle Crown icon */}
               <motion.div
                 animate={{ rotate: [0, 8, -8, 0], scale: [1, 1.1, 0.95, 1] }}
                 transition={{ repeat: Infinity, duration: 4, ease: "easeInOut" }}
-                className="text-8xl select-none filter drop-shadow-md"
+                className="text-6xl sm:text-8xl landscape:text-5xl sm:landscape:text-8xl select-none filter drop-shadow-md"
               >
                 🎉
               </motion.div>
 
               <div className="flex flex-col gap-1.5">
-                <h2 className="text-3xl font-bold font-sans tracking-tight text-neutral-800">
+                <h2 className="text-2xl sm:text-3xl font-bold font-sans tracking-tight text-neutral-800">
                   All Done!
                 </h2>
                 <p className="text-[15px] font-medium text-neutral-500 leading-relaxed font-sans">
                   You've completed everything for today!
                 </p>
+
+                {/* Standard and dynamic multiples of 10 streak encouragement lines */}
+                {positiveStreak > 0 && (
+                  <div className="mt-2 flex flex-col gap-1 text-center">
+                    <span className="text-sm font-semibold text-orange-600 dark:text-orange-500">
+                      Streak: {positiveStreak} day{positiveStreak === 1 ? "" : "s"} 🔥
+                    </span>
+                    
+                    {positiveStreak % 10 === 0 && (
+                      <p className="mt-1.5 p-3 rounded-2xl bg-amber-50 border border-amber-100 text-amber-800 text-[13px] font-medium leading-relaxed animate-bounce">
+                        {positiveStreak === 10 && "Whoa! You reached a 10-day streak! Absolutely legendary! Keep this blazing fire going! 🔥✨"}
+                        {positiveStreak === 20 && "Brilliant! 20 days of pure dedication! You are unstoppable. An inspiration to everyone! 🏆⚡"}
+                        {positiveStreak === 30 && "Incredible! A whole MONTH of completion! 30 days of excellence. You've built a habit! 👑🌟"}
+                        {positiveStreak === 40 && "Phenomenal! 40-day milestone unlocked! Your consistency is super-human! 🚀💥"}
+                        {positiveStreak === 50 && "Absolute Masterclass! 50 days of perfection! You are a master of checking off dreams! 🏅🔥"}
+                        {positiveStreak > 50 && `Stupendous! A spectacular ${positiveStreak} days! Your discipline is legendary! 🌟🌠`}
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Decorative graphic stars representing milestone check completion */}
