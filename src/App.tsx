@@ -254,11 +254,24 @@ const calculateStreakFromDates = (completedDatesStr: string[]): CalculatedStreak
 
   // 3. Calculate negativeStreak
   let negativeStreak = 0;
-  if (!isCompletedToday && !isCompletedYesterday && !streakPauseActive) {
+  if (!isCompletedToday && !isCompletedYesterday && !streakPauseActive && completedSet.size > 0) {
+    // Find the oldest completed date to avoid counting days prior to the user's first completed task
+    let oldestTime = Infinity;
+    completedSet.forEach((dateStr) => {
+      const t = Date.parse(dateStr);
+      if (!isNaN(t) && t < oldestTime) {
+        oldestTime = t;
+      }
+    });
+
     let nCheck = new Date(yesterday);
     let nSafety = 0;
     while (nSafety < 366) {
       nSafety++;
+      // Stop counting if we have traversed past the oldest recorded completion time
+      if (nCheck.getTime() < oldestTime - 24 * 60 * 60 * 1000) {
+        break;
+      }
       if (!completedSet.has(nCheck.toDateString())) {
         negativeStreak++;
         nCheck.setDate(nCheck.getDate() - 1);
