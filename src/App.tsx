@@ -172,6 +172,109 @@ const playHaptic = (intensity: "medium" | "heavy") => {
   }
 };
 
+interface CalculatedStreak {
+  positiveStreak: number;
+  negativeStreak: number;
+  streakPauseActive: boolean;
+}
+
+const calculateStreakFromDates = (completedDatesStr: string[]): CalculatedStreak => {
+  const completedSet = new Set(
+    completedDatesStr
+      .map((d) => (d ? d.trim() : ""))
+      .filter((d) => d !== "")
+  );
+
+  const today = new Date();
+  const todayStr = today.toDateString();
+
+  const yesterday = new Date(today);
+  yesterday.setDate(yesterday.getDate() - 1);
+  const yesterdayStr = yesterday.toDateString();
+
+  const isCompletedToday = completedSet.has(todayStr);
+  const isCompletedYesterday = completedSet.has(yesterdayStr);
+
+  let positiveStreak = 0;
+  let streakPauseActive = false;
+
+  // 1. Determine if a pause/grace period is active TODAY
+  // A pause is active today if:
+  // - today is NOT completed
+  // - AND yesterday is NOT completed
+  // - AND there was a streak of at least 2 consecutive days prior to yesterday
+  if (!isCompletedToday && !isCompletedYesterday) {
+    const dayBeforeYesterday = new Date(today);
+    dayBeforeYesterday.setDate(dayBeforeYesterday.getDate() - 2);
+    const dayBeforeYesterday2 = new Date(today);
+    dayBeforeYesterday2.setDate(dayBeforeYesterday2.getDate() - 3);
+
+    if (completedSet.has(dayBeforeYesterday.toDateString()) && completedSet.has(dayBeforeYesterday2.toDateString())) {
+      streakPauseActive = true;
+    }
+  }
+
+  // 2. Calculate positive streak traversing backwards
+  let startCheckDate = new Date(today);
+  if (!isCompletedToday) {
+    startCheckDate = yesterday;
+  }
+
+  let pCheck = new Date(startCheckDate);
+  let pStreak = 0;
+  let gapAllowedUsed = false;
+  let safetyCount = 0;
+
+  while (safetyCount < 1000) {
+    safetyCount++;
+    const curStr = pCheck.toDateString();
+    if (completedSet.has(curStr)) {
+      pStreak++;
+      pCheck.setDate(pCheck.getDate() - 1);
+    } else {
+      // Gap day found (not completed). Can we apply our 1-day pause grace period?
+      if (!gapAllowedUsed) {
+        const prev1 = new Date(pCheck);
+        prev1.setDate(prev1.getDate() - 1);
+        const prev2 = new Date(pCheck);
+        prev2.setDate(prev2.getDate() - 2);
+
+        if (completedSet.has(prev1.toDateString()) && completedSet.has(prev2.toDateString())) {
+          gapAllowedUsed = true;
+          pCheck.setDate(pCheck.getDate() - 1);
+        } else {
+          break;
+        }
+      } else {
+        break;
+      }
+    }
+  }
+  positiveStreak = pStreak;
+
+  // 3. Calculate negativeStreak
+  let negativeStreak = 0;
+  if (!isCompletedToday && !isCompletedYesterday && !streakPauseActive) {
+    let nCheck = new Date(yesterday);
+    let nSafety = 0;
+    while (nSafety < 366) {
+      nSafety++;
+      if (!completedSet.has(nCheck.toDateString())) {
+        negativeStreak++;
+        nCheck.setDate(nCheck.getDate() - 1);
+      } else {
+        break;
+      }
+    }
+  }
+
+  return {
+    positiveStreak,
+    negativeStreak,
+    streakPauseActive
+  };
+};
+
 // IndexedDB Helper to persist and sync core states with the PWA Service Worker
 const setDBValue = (key: string, value: any): Promise<boolean> => {
   return new Promise((resolve) => {
@@ -603,14 +706,9 @@ export default function App() {
   const [positiveStreak, setPositiveStreak] = useState<number>(0);
   const [negativeStreak, setNegativeStreak] = useState<number>(0);
   const [todayCompleted, setTodayCompleted] = useState<boolean>(false);
-
-  // Baseline values (streaks prior to starting today's checklist tasks)
-  const [basePosStreak, setBasePosStreak] = useState<number>(0);
-  const [baseNegStreak, setBaseNegStreak] = useState<number>(0);
   
   // 1-day pause / grace period states
   const [streakPauseActive, setStreakPauseActive] = useState<boolean>(false);
-  const [baseStreakPauseActive, setBaseStreakPauseActive] = useState<boolean>(false);
 
   const activeTheme = DAILY_THEMES[themeColorIndex] || DAILY_THEMES[0];
 
@@ -720,17 +818,58 @@ export default function App() {
       localStorage.setItem("mishtiChecklistItems", JSON.stringify(initialItems));
     }
 
-    setItems(initialItems);
+    // 4. Load or backfill completed date log strings
+    const savedCompletedDatesStr = localStorage.getItem("completed_dates");
+    let completedDates: string[] = [];
+    if (savedCompletedDatesStr) {
+      try {
+        completedDates = JSON.parse(savedCompletedDatesStr);
+      } catch (e) {
+        console.error(e);
+      }
+    } else {
+      // Backfill for existing users so they don't lose their currently accumulated streaks
+      const rawPos = localStorage.getItem("pos_streak");
+      if (rawPos) {
+        const legacyPos = parseInt(rawPos, 10);
+        if (legacyPos > 0) {
+          const isCompletedTodayYet = localStorage.getItem("todayCompleted") === "true";
+          const backfilled: string[] = [];
+          const startIndex = isCompletedTodayYet ? 0 : 1;
+          for (let i = startIndex; i < legacyPos + startIndex; i++) {
+            const d = new Date();
+            d.setDate(d.getDate() - i);
+            backfilled.push(d.toDateString());
+          }
+          completedDates = backfilled;
+          localStorage.setItem("completed_dates", JSON.stringify(completedDates));
+        }
+      }
+    }
 
-    // 4. Load Streaks and calculate transitions on date alterations
-    let posStreak = parseInt(localStorage.getItem("pos_streak") || "0", 10);
-    let negStreak = parseInt(localStorage.getItem("neg_streak") || "0", 10);
-    let isCompletedTodayYet = localStorage.getItem("todayCompleted") === "true";
-    let streakPauseActive = localStorage.getItem("streak_pause_active") === "true";
-
+    // 5. Daily midnight reset trigger based on local date transitions
     const savedDateStr = localStorage.getItem("lastResetDate");
     const todayStr = new Date().toDateString();
+    let freshItems = initialItems;
 
+    if (savedDateStr !== todayStr) {
+      // Midnight daily reset trigger!
+      // Reset checklist cell checkmarks for the new day
+      freshItems = initialItems.map((item) => ({
+        ...item,
+        isCompleted: false,
+        lastUpdated: Date.now()
+      }));
+      localStorage.setItem("mishtiChecklistItems", JSON.stringify(freshItems));
+      
+      // Update saved date stamp
+      localStorage.setItem("lastResetDate", todayStr);
+      localStorage.setItem("todayCompleted", "false");
+    }
+
+    setItems(freshItems);
+
+    // Dynamic Daily Theme selection (0-9) not repeating previous index upon day transition
     const savedThemeStr = localStorage.getItem("themeColorIndex");
     let activeThemeIndex = savedThemeStr !== null ? parseInt(savedThemeStr, 10) : -1;
 
@@ -740,62 +879,6 @@ export default function App() {
     }
 
     if (savedDateStr !== todayStr) {
-      // Midnight daily reset trigger!
-      // a. Reset checkmark state
-      const resetItems = initialItems.map((item) => ({
-        ...item,
-        isCompleted: false,
-        lastUpdated: Date.now()
-      }));
-      setItems(resetItems);
-      localStorage.setItem("mishtiChecklistItems", JSON.stringify(resetItems));
-
-      // b. Calculate positive/negative streaks on transition
-      if (savedDateStr) {
-        const dLast = new Date(savedDateStr);
-        const dToday = new Date(todayStr);
-        const msPerDay = 24 * 60 * 60 * 1000;
-        const dLastMidnight = new Date(dLast.getFullYear(), dLast.getMonth(), dLast.getDate());
-        const dTodayMidnight = new Date(dToday.getFullYear(), dToday.getMonth(), dToday.getDate());
-        const diffDays = Math.round((dTodayMidnight.getTime() - dLastMidnight.getTime()) / msPerDay);
-
-        if (diffDays === 1) {
-          // Exactly the next day
-          if (isCompletedTodayYet) {
-            // Keep the streak unchanged at midnight; do not increment it.
-            // The increment was already secured yesterday upon completing all tasks.
-            negStreak = 0;
-            streakPauseActive = false;
-          } else {
-            // Day was missed. Let's check if the streak is eligible for 1 day of pause.
-            if (posStreak >= 2 && !streakPauseActive) {
-              // Streak is at least 2. They get 1 day of grace/pause.
-              streakPauseActive = true;
-              negStreak = 0;
-              // posStreak is kept fully intact!
-            } else {
-              // Streak was less than 2, or they already had an active untackled pause day, so it breaks!
-              posStreak = 0;
-              streakPauseActive = false;
-              negStreak += 1;
-            }
-          }
-        } else if (diffDays > 1) {
-          // Missed one or multiple days entirely (longer than 1-day pause window)
-          posStreak = 0;
-          streakPauseActive = false;
-          negStreak += diffDays;
-        }
-      }
-
-      // Reset todayCompleted on a new fresh date
-      isCompletedTodayYet = false;
-      localStorage.setItem("todayCompleted", "false");
-      localStorage.setItem("pos_streak", String(posStreak));
-      localStorage.setItem("neg_streak", String(negStreak));
-      localStorage.setItem("streak_pause_active", streakPauseActive ? "true" : "false");
-
-      // c. Dynamic Daily Theme index selection (0-9) not repeating the previous day's selection
       const previousIndex = activeThemeIndex;
       let newThemeIndex = Math.floor(Math.random() * DAILY_THEMES.length);
       if (DAILY_THEMES.length > 1) {
@@ -805,44 +888,35 @@ export default function App() {
       }
       activeThemeIndex = newThemeIndex;
       localStorage.setItem("themeColorIndex", String(activeThemeIndex));
-
-      // d. Commit date stamp
-      localStorage.setItem("lastResetDate", todayStr);
     }
-
     setThemeColorIndex(activeThemeIndex);
 
-    // Sync streak states
-    const curPause = localStorage.getItem("streak_pause_active") === "true";
-    setStreakPauseActive(curPause);
-    setBaseStreakPauseActive(curPause);
+    // 6. Calculate static states derived directly from our date log
+    const finalSet = new Set(completedDates);
+    const completedToday = finalSet.has(todayStr);
+    setTodayCompleted(completedToday);
+    localStorage.setItem("todayCompleted", completedToday ? "true" : "false");
 
-    if (isCompletedTodayYet) {
-      // If completed today is true, the baseline before they did today's tasks is posStreak - 1
-      const calculatedBase = Math.max(0, posStreak - 1);
-      setBasePosStreak(calculatedBase);
-      setBaseNegStreak(0);
-      setTodayCompleted(true);
-      setPositiveStreak(posStreak);
-      setNegativeStreak(0);
-    } else {
-      setBasePosStreak(posStreak);
-      setBaseNegStreak(negStreak);
-      setTodayCompleted(false);
-      setPositiveStreak(posStreak);
-      setNegativeStreak(negStreak);
-    }
+    const calculated = calculateStreakFromDates(completedDates);
+    setPositiveStreak(calculated.positiveStreak);
+    setNegativeStreak(calculated.negativeStreak);
+    setStreakPauseActive(calculated.streakPauseActive);
 
-    // 5. Active notification reminder state sync
+    localStorage.setItem("pos_streak", String(calculated.positiveStreak));
+    localStorage.setItem("neg_streak", String(calculated.negativeStreak));
+    localStorage.setItem("streak_pause_active", calculated.streakPauseActive ? "true" : "false");
+
+    // 7. Active notification reminder state sync
     const savedReminder = localStorage.getItem("reminderEnabled") === "true";
     setReminderEnabled(savedReminder);
 
-    // Initial Database Sync for Service Worker
+    // Initial Database Sync for Service Worker offline processing
     setDBValue("reminderEnabled", savedReminder);
     setDBValue("mainTitle", savedTitle || "Checklist");
-    setDBValue("items", initialItems);
-    setDBValue("pos_streak", posStreak);
-    setDBValue("neg_streak", isCompletedTodayYet ? 0 : negStreak);
+    setDBValue("items", freshItems);
+    setDBValue("pos_streak", calculated.positiveStreak);
+    setDBValue("neg_streak", calculated.negativeStreak);
+    setDBValue("streakPauseActive", calculated.streakPauseActive);
     
     const lastRemTime = localStorage.getItem("lastReminderTime") 
       ? parseInt(localStorage.getItem("lastReminderTime")!, 10) 
@@ -915,6 +989,21 @@ export default function App() {
     setDBValue("lastActivityTime", now);
   };
 
+  const updateStreakFromDates = (dates: string[]) => {
+    const calculated = calculateStreakFromDates(dates);
+    setPositiveStreak(calculated.positiveStreak);
+    setNegativeStreak(calculated.negativeStreak);
+    setStreakPauseActive(calculated.streakPauseActive);
+
+    localStorage.setItem("pos_streak", String(calculated.positiveStreak));
+    localStorage.setItem("neg_streak", String(calculated.negativeStreak));
+    localStorage.setItem("streak_pause_active", calculated.streakPauseActive ? "true" : "false");
+
+    setDBValue("pos_streak", calculated.positiveStreak);
+    setDBValue("neg_streak", calculated.negativeStreak);
+    setDBValue("streakPauseActive", calculated.streakPauseActive);
+  };
+
   // Toggle checklist check state
   const handleToggle = (item: ChecklistItem) => {
     const isPlace = checkPlaceholder(item.title);
@@ -939,25 +1028,36 @@ export default function App() {
     const activeTasks = updated.filter((x) => !checkPlaceholder(x.title));
     const allChecked = activeTasks.length > 0 && activeTasks.every((x) => x.isCompleted);
 
+    const todayStr = new Date().toDateString();
+    
+    // Get current completed dates from localStorage
+    const savedCompletedDatesStr = localStorage.getItem("completed_dates");
+    let completedDates: string[] = [];
+    if (savedCompletedDatesStr) {
+      try {
+        completedDates = JSON.parse(savedCompletedDatesStr);
+      } catch (e) {
+        console.error(e);
+      }
+    }
+    
+    const completedSet = new Set(completedDates);
+    const wasCompletedToday = completedSet.has(todayStr);
+
     if (allChecked) {
-      if (!todayCompleted) {
+      if (!wasCompletedToday) {
         playHaptic("heavy");
         setShowCelebration(true);
         setTodayCompleted(true);
-
-        const newPos = basePosStreak + 1;
-        setPositiveStreak(newPos);
-        setNegativeStreak(0);
-        setStreakPauseActive(false);
-
         localStorage.setItem("todayCompleted", "true");
-        localStorage.setItem("pos_streak", String(newPos));
-        localStorage.setItem("neg_streak", "0");
-        localStorage.setItem("streak_pause_active", "false");
-        
-        setDBValue("pos_streak", newPos);
-        setDBValue("neg_streak", 0);
-        setDBValue("streakPauseActive", false);
+
+        // Add today to the completed dates list
+        completedSet.add(todayStr);
+        const updatedDates = Array.from(completedSet);
+        localStorage.setItem("completed_dates", JSON.stringify(updatedDates));
+
+        // Re-calculate all streaks
+        updateStreakFromDates(updatedDates);
 
         // Auto dismiss modal celebration screen after 3 seconds
         setTimeout(() => {
@@ -965,20 +1065,17 @@ export default function App() {
         }, 3000);
       }
     } else {
-      if (todayCompleted) {
+      if (wasCompletedToday) {
         setTodayCompleted(false);
-        setPositiveStreak(basePosStreak);
-        setNegativeStreak(baseNegStreak);
-        setStreakPauseActive(baseStreakPauseActive);
-
         localStorage.setItem("todayCompleted", "false");
-        localStorage.setItem("pos_streak", String(basePosStreak));
-        localStorage.setItem("neg_streak", String(baseNegStreak));
-        localStorage.setItem("streak_pause_active", baseStreakPauseActive ? "true" : "false");
 
-        setDBValue("pos_streak", basePosStreak);
-        setDBValue("neg_streak", baseNegStreak);
-        setDBValue("streakPauseActive", baseStreakPauseActive);
+        // Remove today from the completed dates list
+        completedSet.delete(todayStr);
+        const updatedDates = Array.from(completedSet);
+        localStorage.setItem("completed_dates", JSON.stringify(updatedDates));
+
+        // Re-calculate all streaks
+        updateStreakFromDates(updatedDates);
       }
     }
   };
@@ -1001,7 +1098,7 @@ export default function App() {
     });
     
     playHaptic("medium");
-  }, [basePosStreak, baseNegStreak, todayCompleted]);
+  }, []);
 
   // Standard indicator reminder alert registration
   const handleToggleReminder = async () => {
@@ -1045,12 +1142,17 @@ export default function App() {
   const handleSaveBackup = () => {
     const titlesArray = items.map((x) => x.title);
     localStorage.setItem("savedTaskTitles", JSON.stringify(titlesArray));
+    
+    // Backup completed dates log
+    const completedStr = localStorage.getItem("completed_dates") || "[]";
+    localStorage.setItem("saved_completed_dates", completedStr);
+    
+    // Fallbacks for backwards compatibility or older backups
     localStorage.setItem("saved_pos_streak", String(positiveStreak));
     localStorage.setItem("saved_neg_streak", String(negativeStreak));
     localStorage.setItem("saved_today_completed", String(todayCompleted));
-    localStorage.setItem("saved_base_pos_streak", String(basePosStreak));
-    localStorage.setItem("saved_base_neg_streak", String(baseNegStreak));
     localStorage.setItem("saved_streak_pause_active", streakPauseActive ? "true" : "false");
+    
     setBackupData(titlesArray);
     alert("🎉 Current task names and streak history saved to backup successfully!");
   };
@@ -1073,54 +1175,49 @@ export default function App() {
 
     saveItems(restored);
 
-    // Read saved streak values if they exist
-    const savedPos = localStorage.getItem("saved_pos_streak");
-    const savedNeg = localStorage.getItem("saved_neg_streak");
-    const savedTodayComp = localStorage.getItem("saved_today_completed");
-    const savedBasePos = localStorage.getItem("saved_base_pos_streak");
-    const savedBaseNeg = localStorage.getItem("saved_base_neg_streak");
-    const savedPause = localStorage.getItem("saved_streak_pause_active");
-
-    let restoredPos = positiveStreak;
-    let restoredNeg = negativeStreak;
-    let restoredToday = todayCompleted;
-    let restoredBasePos = basePosStreak;
-    let restoredBaseNeg = baseNegStreak;
-
-    if (savedPos !== null) {
-      restoredPos = parseInt(savedPos, 10);
-      setPositiveStreak(restoredPos);
-      localStorage.setItem("pos_streak", String(restoredPos));
-      setDBValue("pos_streak", restoredPos);
-    }
-    if (savedNeg !== null) {
-      restoredNeg = parseInt(savedNeg, 10);
-      setNegativeStreak(restoredNeg);
-      localStorage.setItem("neg_streak", String(restoredNeg));
-      setDBValue("neg_streak", restoredNeg);
-    }
-    if (savedTodayComp !== null) {
-      restoredToday = savedTodayComp === "true";
-      setTodayCompleted(restoredToday);
-      localStorage.setItem("todayCompleted", String(restoredToday));
+    // Read saved completed dates log if it exists
+    const savedCompletedDates = localStorage.getItem("saved_completed_dates");
+    if (savedCompletedDates !== null) {
+      localStorage.setItem("completed_dates", savedCompletedDates);
+      try {
+        const dates = JSON.parse(savedCompletedDates);
+        const todayStr = new Date().toDateString();
+        const hasToday = dates.includes(todayStr);
+        setTodayCompleted(hasToday);
+        localStorage.setItem("todayCompleted", hasToday ? "true" : "false");
+        updateStreakFromDates(dates);
+      } catch (e) {
+        console.error(e);
+      }
     } else {
-      setTodayCompleted(false);
-      localStorage.setItem("todayCompleted", "false");
-    }
-    if (savedBasePos !== null) {
-      restoredBasePos = parseInt(savedBasePos, 10);
-      setBasePosStreak(restoredBasePos);
-    }
-    if (savedBaseNeg !== null) {
-      restoredBaseNeg = parseInt(savedBaseNeg, 10);
-      setBaseNegStreak(restoredBaseNeg);
-    }
-    if (savedPause !== null) {
-      const activeP = savedPause === "true";
-      setStreakPauseActive(activeP);
-      setBaseStreakPauseActive(activeP);
-      localStorage.setItem("streak_pause_active", savedPause);
-      setDBValue("streakPauseActive", activeP);
+      // Legacy backup restore logic as fallback
+      const savedPos = localStorage.getItem("saved_pos_streak");
+      const savedNeg = localStorage.getItem("saved_neg_streak");
+      const savedTodayComp = localStorage.getItem("saved_today_completed");
+      const savedPause = localStorage.getItem("saved_streak_pause_active");
+
+      let restoredPos = 0;
+      let restoredNeg = 0;
+      let restoredToday = false;
+      let restoredPause = false;
+
+      if (savedPos !== null) restoredPos = parseInt(savedPos, 10);
+      if (savedNeg !== null) restoredNeg = parseInt(savedNeg, 10);
+      if (savedTodayComp !== null) restoredToday = savedTodayComp === "true";
+      if (savedPause !== null) restoredPause = savedPause === "true";
+
+      // Recreate simulated completed dates history for backwards compatibility
+      const backfilled: string[] = [];
+      const startIndex = restoredToday ? 0 : 1;
+      for (let i = startIndex; i < restoredPos + startIndex; i++) {
+        const d = new Date();
+        d.setDate(d.getDate() - i);
+        backfilled.push(d.toDateString());
+      }
+      localStorage.setItem("completed_dates", JSON.stringify(backfilled));
+      setTodayCompleted(restoredToday);
+      localStorage.setItem("todayCompleted", restoredToday ? "true" : "false");
+      updateStreakFromDates(backfilled);
     }
 
     alert("✨ List and streak achievements restored successfully!");
