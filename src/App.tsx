@@ -1017,43 +1017,6 @@ export default function App() {
     setDBValue("streakPauseActive", calculated.streakPauseActive);
   };
 
-  const manuallyAdjustCompletedDates = (newPos: number) => {
-    const todayStr = new Date().toDateString();
-    
-    // Check if tasks were completed today
-    const savedCompletedDatesStr = localStorage.getItem("completed_dates");
-    let completedDates: string[] = [];
-    if (savedCompletedDatesStr) {
-      try {
-        completedDates = JSON.parse(savedCompletedDatesStr);
-      } catch (e) {
-        console.error(e);
-      }
-    }
-
-    const completedSet = new Set(completedDates);
-    const isCompletedTodayYet = completedSet.has(todayStr);
-
-    const finalDates: string[] = [];
-    if (isCompletedTodayYet) {
-      finalDates.push(todayStr);
-    }
-
-    const backfillStart = new Date();
-    backfillStart.setDate(backfillStart.getDate() - 1);
-
-    const backfillCount = isCompletedTodayYet ? newPos - 1 : newPos;
-    for (let i = 0; i < backfillCount; i++) {
-      const d = new Date(backfillStart);
-      d.setDate(d.getDate() - i);
-      finalDates.push(d.toDateString());
-    }
-
-    const uniqueDates = Array.from(new Set(finalDates)).filter(Boolean);
-    localStorage.setItem("completed_dates", JSON.stringify(uniqueDates));
-    updateStreakFromDates(uniqueDates);
-  };
-
   // Toggle checklist check state
   const handleToggle = (item: ChecklistItem) => {
     const isPlace = checkPlaceholder(item.title);
@@ -1211,17 +1174,27 @@ export default function App() {
   const handleRestoreBackup = () => {
     if (backupData.length === 0) return;
 
-    const restored = items.map((cell, idx) => {
-      if (idx < backupData.length) {
-        return {
-          ...cell,
-          title: backupData[idx],
+    const restored: ChecklistItem[] = [];
+    const targetLength = Math.max(12, Math.min(15, backupData.length));
+    
+    for (let i = 0; i < targetLength; i++) {
+      if (i < items.length) {
+        restored.push({
+          ...items[i],
+          title: i < backupData.length ? backupData[i] : `Task ${i + 1}`,
           isCompleted: false, // Reset completion state upon restore to start fresh
           lastUpdated: Date.now()
-        };
+        });
+      } else {
+        restored.push({
+          id: `task-id-${i}-${Math.random().toString(36).substr(2, 9)}`,
+          title: i < backupData.length ? backupData[i] : `Task ${i + 1}`,
+          isCompleted: false,
+          orderIndex: i,
+          lastUpdated: Date.now()
+        });
       }
-      return cell;
-    });
+    }
 
     saveItems(restored);
 
@@ -1559,47 +1532,6 @@ export default function App() {
                   >
                     <RefreshCw size={12} className={backupData.length === 0 ? "text-neutral-200" : "text-orange-500"} /> Restore
                   </button>
-                </div>
-              </div>
-
-              {/* Adjust Active Streak (Admin Control) */}
-              <div className="flex flex-col gap-1.5 p-3.5 rounded-xl bg-orange-50/20 border border-orange-100/50 font-sans">
-                <div className="flex justify-between items-center">
-                  <div className="flex flex-col gap-0.5 max-w-[60%]">
-                    <span className="text-[11px] font-extrabold uppercase text-orange-850 tracking-wider select-none flex items-center gap-1">
-                      🔥 Adjust Active Streak
-                    </span>
-                    <p className="text-[10px] text-neutral-500 font-sans leading-relaxed">
-                      Manual overrides to safely correct or fine-tune positive streak counts.
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const nextVal = Math.max(0, positiveStreak - 1);
-                        manuallyAdjustCompletedDates(nextVal);
-                        playHaptic("medium");
-                      }}
-                      className="w-8 h-8 flex items-center justify-center rounded-lg bg-white border border-neutral-200 text-neutral-700 hover:bg-neutral-50 active:scale-95 transition-all text-sm font-bold shadow-sm cursor-pointer"
-                    >
-                      －
-                    </button>
-                    <span className="min-w-[42px] text-center font-bold text-neutral-800 text-sm select-none">
-                      {positiveStreak}d
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const nextVal = positiveStreak + 1;
-                        manuallyAdjustCompletedDates(nextVal);
-                        playHaptic("medium");
-                      }}
-                      className="w-8 h-8 flex items-center justify-center rounded-lg bg-white border border-neutral-200 text-neutral-700 hover:bg-neutral-50 active:scale-95 transition-all text-sm font-bold shadow-sm cursor-pointer"
-                    >
-                      ＋
-                    </button>
-                  </div>
                 </div>
               </div>
             </motion.div>
