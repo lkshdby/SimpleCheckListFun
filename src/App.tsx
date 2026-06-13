@@ -120,7 +120,14 @@ interface StreakMessageDetails {
   icon: string;
 }
 
-const getStreakStatusMessage = (positiveStreak: number, negativeStreak: number): StreakMessageDetails => {
+const getStreakStatusMessage = (positiveStreak: number, negativeStreak: number, streakPauseActive?: boolean): StreakMessageDetails => {
+  if (streakPauseActive && positiveStreak >= 2) {
+    return { 
+      text: `Streak saved! Complete today's checklist or your 🔥 ${positiveStreak}-day streak is gone tomorrow! ⚠️`, 
+      accentClass: "text-amber-600 dark:text-amber-500 font-extrabold animate-pulse", 
+      icon: "⚠️" 
+    };
+  }
   if (positiveStreak > 0) {
     if (positiveStreak === 1) {
       return { text: "1 day streak! Momentum starts here 🌱", accentClass: "text-orange-600 dark:text-orange-400 font-semibold", icon: "🌱" };
@@ -600,16 +607,33 @@ export default function App() {
   // Baseline values (streaks prior to starting today's checklist tasks)
   const [basePosStreak, setBasePosStreak] = useState<number>(0);
   const [baseNegStreak, setBaseNegStreak] = useState<number>(0);
+  
+  // 1-day pause / grace period states
+  const [streakPauseActive, setStreakPauseActive] = useState<boolean>(false);
+  const [baseStreakPauseActive, setBaseStreakPauseActive] = useState<boolean>(false);
 
   const activeTheme = DAILY_THEMES[themeColorIndex] || DAILY_THEMES[0];
 
-  // Register PWA Service Worker for local offline reminder delivery
+  // Register PWA Service Worker for local offline reminder delivery and handle hot-reload updates
   useEffect(() => {
     if ("serviceWorker" in navigator) {
+      let refreshing = false;
+
+      // Automatically reload the page when a new service worker takes over control (update completed)
+      navigator.serviceWorker.addEventListener("controllerchange", () => {
+        if (!refreshing) {
+          refreshing = true;
+          window.location.reload();
+        }
+      });
+
       navigator.serviceWorker.register("/sw.js")
         .then((reg) => {
           console.log("PWA Service Worker registered successfully:", reg);
           
+          // Force an immediate check for updates on load
+          reg.update().catch(() => {});
+
           // Request Periodic Sync if supported by browser
           if ("periodicSync" in reg) {
             (reg as any).periodicSync.register("checklist-reminder-sync", {
@@ -620,6 +644,26 @@ export default function App() {
               console.log("Periodic Sync registration skipped/failed:", err);
             });
           }
+
+          // Check for service worker updates periodically (every 5 minutes)
+          const intervalId = setInterval(() => {
+            console.log("Performing periodic PWA update check...");
+            reg.update().catch(() => {});
+          }, 5 * 60 * 1000);
+
+          // Also check for update whenever the app gains focus / is opened
+          const handleVisibilityChange = () => {
+            if (document.visibilityState === "visible") {
+              console.log("App focused. Checking for PWA updates...");
+              reg.update().catch(() => {});
+            }
+          };
+          document.addEventListener("visibilitychange", handleVisibilityChange);
+
+          return () => {
+            clearInterval(intervalId);
+            document.removeEventListener("visibilitychange", handleVisibilityChange);
+          };
         })
         .catch((err) => {
           console.error("Service Worker registration failed:", err);
@@ -657,9 +701,9 @@ export default function App() {
       }
     }
 
-    // Always ensure exactly 12 cells, padding with placeholder tasks if missing, or shrinking if exceeding
-    if (initialItems.length > 12) {
-      initialItems = initialItems.slice(0, 12);
+    // Ensure list length is between 12 and 15 cells. Pad if under 12, shrink if over 15.
+    if (initialItems.length > 15) {
+      initialItems = initialItems.slice(0, 15);
       localStorage.setItem("mishtiChecklistItems", JSON.stringify(initialItems));
     } else if (initialItems.length < 12) {
       const merged: ChecklistItem[] = [...initialItems];
@@ -682,6 +726,7 @@ export default function App() {
     let posStreak = parseInt(localStorage.getItem("pos_streak") || "0", 10);
     let negStreak = parseInt(localStorage.getItem("neg_streak") || "0", 10);
     let isCompletedTodayYet = localStorage.getItem("todayCompleted") === "true";
+    let streakPauseActive = localStorage.getItem("streak_pause_active") === "true";
 
     const savedDateStr = localStorage.getItem("lastResetDate");
     const todayStr = new Date().toDateString();
@@ -717,15 +762,28 @@ export default function App() {
         if (diffDays === 1) {
           // Exactly the next day
           if (isCompletedTodayYet) {
-            posStreak += 1;
+            // Keep the streak unchanged at midnight; do not increment it.
+            // The increment was already secured yesterday upon completing all tasks.
             negStreak = 0;
+            streakPauseActive = false;
           } else {
-            negStreak += 1;
-            posStreak = 0;
+            // Day was missed. Let's check if the streak is eligible for 1 day of pause.
+            if (posStreak >= 2 && !streakPauseActive) {
+              // Streak is at least 2. They get 1 day of grace/pause.
+              streakPauseActive = true;
+              negStreak = 0;
+              // posStreak is kept fully intact!
+            } else {
+              // Streak was less than 2, or they already had an active untackled pause day, so it breaks!
+              posStreak = 0;
+              streakPauseActive = false;
+              negStreak += 1;
+            }
           }
         } else if (diffDays > 1) {
-          // Missed one or multiple days entirely
+          // Missed one or multiple days entirely (longer than 1-day pause window)
           posStreak = 0;
+          streakPauseActive = false;
           negStreak += diffDays;
         }
       }
@@ -735,6 +793,7 @@ export default function App() {
       localStorage.setItem("todayCompleted", "false");
       localStorage.setItem("pos_streak", String(posStreak));
       localStorage.setItem("neg_streak", String(negStreak));
+      localStorage.setItem("streak_pause_active", streakPauseActive ? "true" : "false");
 
       // c. Dynamic Daily Theme index selection (0-9) not repeating the previous day's selection
       const previousIndex = activeThemeIndex;
@@ -754,14 +813,22 @@ export default function App() {
     setThemeColorIndex(activeThemeIndex);
 
     // Sync streak states
-    setBasePosStreak(posStreak);
-    setBaseNegStreak(negStreak);
-    setTodayCompleted(isCompletedTodayYet);
+    const curPause = localStorage.getItem("streak_pause_active") === "true";
+    setStreakPauseActive(curPause);
+    setBaseStreakPauseActive(curPause);
 
     if (isCompletedTodayYet) {
-      setPositiveStreak(posStreak + 1);
+      // If completed today is true, the baseline before they did today's tasks is posStreak - 1
+      const calculatedBase = Math.max(0, posStreak - 1);
+      setBasePosStreak(calculatedBase);
+      setBaseNegStreak(0);
+      setTodayCompleted(true);
+      setPositiveStreak(posStreak);
       setNegativeStreak(0);
     } else {
+      setBasePosStreak(posStreak);
+      setBaseNegStreak(negStreak);
+      setTodayCompleted(false);
       setPositiveStreak(posStreak);
       setNegativeStreak(negStreak);
     }
@@ -774,7 +841,7 @@ export default function App() {
     setDBValue("reminderEnabled", savedReminder);
     setDBValue("mainTitle", savedTitle || "Checklist");
     setDBValue("items", initialItems);
-    setDBValue("pos_streak", isCompletedTodayYet ? posStreak + 1 : posStreak);
+    setDBValue("pos_streak", posStreak);
     setDBValue("neg_streak", isCompletedTodayYet ? 0 : negStreak);
     
     const lastRemTime = localStorage.getItem("lastReminderTime") 
@@ -881,13 +948,16 @@ export default function App() {
         const newPos = basePosStreak + 1;
         setPositiveStreak(newPos);
         setNegativeStreak(0);
+        setStreakPauseActive(false);
 
         localStorage.setItem("todayCompleted", "true");
         localStorage.setItem("pos_streak", String(newPos));
         localStorage.setItem("neg_streak", "0");
+        localStorage.setItem("streak_pause_active", "false");
         
         setDBValue("pos_streak", newPos);
         setDBValue("neg_streak", 0);
+        setDBValue("streakPauseActive", false);
 
         // Auto dismiss modal celebration screen after 3 seconds
         setTimeout(() => {
@@ -899,13 +969,16 @@ export default function App() {
         setTodayCompleted(false);
         setPositiveStreak(basePosStreak);
         setNegativeStreak(baseNegStreak);
+        setStreakPauseActive(baseStreakPauseActive);
 
         localStorage.setItem("todayCompleted", "false");
         localStorage.setItem("pos_streak", String(basePosStreak));
         localStorage.setItem("neg_streak", String(baseNegStreak));
+        localStorage.setItem("streak_pause_active", baseStreakPauseActive ? "true" : "false");
 
         setDBValue("pos_streak", basePosStreak);
         setDBValue("neg_streak", baseNegStreak);
+        setDBValue("streakPauseActive", baseStreakPauseActive);
       }
     }
   };
@@ -977,6 +1050,7 @@ export default function App() {
     localStorage.setItem("saved_today_completed", String(todayCompleted));
     localStorage.setItem("saved_base_pos_streak", String(basePosStreak));
     localStorage.setItem("saved_base_neg_streak", String(baseNegStreak));
+    localStorage.setItem("saved_streak_pause_active", streakPauseActive ? "true" : "false");
     setBackupData(titlesArray);
     alert("🎉 Current task names and streak history saved to backup successfully!");
   };
@@ -1005,6 +1079,7 @@ export default function App() {
     const savedTodayComp = localStorage.getItem("saved_today_completed");
     const savedBasePos = localStorage.getItem("saved_base_pos_streak");
     const savedBaseNeg = localStorage.getItem("saved_base_neg_streak");
+    const savedPause = localStorage.getItem("saved_streak_pause_active");
 
     let restoredPos = positiveStreak;
     let restoredNeg = negativeStreak;
@@ -1040,6 +1115,13 @@ export default function App() {
       restoredBaseNeg = parseInt(savedBaseNeg, 10);
       setBaseNegStreak(restoredBaseNeg);
     }
+    if (savedPause !== null) {
+      const activeP = savedPause === "true";
+      setStreakPauseActive(activeP);
+      setBaseStreakPauseActive(activeP);
+      localStorage.setItem("streak_pause_active", savedPause);
+      setDBValue("streakPauseActive", activeP);
+    }
 
     alert("✨ List and streak achievements restored successfully!");
   };
@@ -1074,6 +1156,27 @@ export default function App() {
     setEditingItem(null);
   };
 
+  // Dynamic 1-row extension (adds 3 customizable items to support up to 15 tasks)
+  const handleAddRow = () => {
+    if (items.length >= 15) return;
+
+    const currentLength = items.length;
+    const newItems = [...items];
+    for (let i = 0; i < 3; i++) {
+      const idx = currentLength + i;
+      newItems.push({
+        id: `task-id-${idx}-${Math.random().toString(36).substr(2, 9)}`,
+        title: `Task ${idx + 1}`,
+        isCompleted: false,
+        orderIndex: idx,
+        lastUpdated: Date.now()
+      });
+    }
+    saveItems(newItems);
+    playHaptic("heavy");
+    alert("🎉 One more row of tasks (total 15 tasks) has been unlocked and added successfully! Tap and hold any new block to customize it!");
+  };
+
   return (
     <div className={`relative h-screen h-[100dvh] w-screen flex flex-col justify-between overflow-hidden pt-safe pb-safe shadow-inner transition-colors duration-1000 bg-gradient-to-tr ${activeTheme.bgGradient}`}>
       
@@ -1106,7 +1209,7 @@ export default function App() {
 
           {/* Streak Message */}
           {(() => {
-            const streakDetails = getStreakStatusMessage(positiveStreak, negativeStreak);
+            const streakDetails = getStreakStatusMessage(positiveStreak, negativeStreak, streakPauseActive);
             return (
               <p className={`text-[12.5px] sm:text-[14px] md:text-[15px] select-none tracking-wide ${streakDetails.accentClass}`}>
                 {streakDetails.text}
@@ -1116,10 +1219,15 @@ export default function App() {
         </div>
       </header>
 
-      {/* Grid of exactly 4 rows x 3 columns */}
-      <main className="flex-1 min-h-0 w-full max-w-5xl mx-auto px-4 sm:px-6 pb-4 sm:pb-6 landscape:pb-4 sm:landscape:pb-5 overflow-hidden">
-        <div className="grid grid-cols-3 grid-rows-4 gap-2 sm:gap-3 landscape:gap-3 sm:landscape:gap-3 w-full h-full pb-safe">
-          {items.slice(0, 12).map((item, idx) => (
+      {/* Grid of 4 to 5 rows x 3 columns */}
+      <main className="flex-1 min-h-0 w-full max-w-5xl mx-auto px-4 sm:px-6 pb-2 sm:pb-3 landscape:pb-2 sm:landscape:pb-3 overflow-hidden flex flex-col gap-2">
+        <div 
+          className="grid grid-cols-3 gap-2 sm:gap-3 landscape:gap-3 sm:landscape:gap-3 w-full flex-1 min-h-0"
+          style={{
+            gridTemplateRows: `repeat(${Math.ceil(items.length / 3)}, minmax(0, 1fr))`
+          }}
+        >
+          {items.slice(0, 15).map((item, idx) => (
             <ChecklistCell
               key={item.id}
               item={item}
@@ -1138,6 +1246,19 @@ export default function App() {
             />
           ))}
         </div>
+
+        {/* Dynamic Add Row Extension Button */}
+        {items.length < 15 && items.filter(x => !checkPlaceholder(x.title)).length >= 12 && (
+          <motion.button
+            initial={{ opacity: 0, scale: 0.95 }}
+            animate={{ opacity: 1, scale: 1 }}
+            type="button"
+            onClick={handleAddRow}
+            className="mx-auto flex items-center gap-1.5 px-5 py-2.5 rounded-full border border-orange-200 bg-white hover:bg-orange-50/50 text-orange-600 font-bold active:scale-95 transition-all text-[12.5px] shadow-sm select-none shrink-0 font-sans mt-0.5 cursor-pointer"
+          >
+            ✨ Add 1 More Row (Support 15 Tasks)
+          </motion.button>
+        )}
       </main>
 
       {/* Immersive Bottom Helper bar for setting trigger */}

@@ -2,7 +2,7 @@
  * Checklist PWA Service Worker for Offline Notifications and Caching
  */
 
-const CACHE_NAME = "checklist-cache-v1";
+const CACHE_NAME = "checklist-cache-v3";
 const ASSETS = [
   "/",
   "/index.html",
