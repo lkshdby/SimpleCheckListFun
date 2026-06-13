@@ -205,19 +205,51 @@ self.addEventListener("message", (event) => {
   }
 });
 
-// Fallback fetch helper to ensure offline functional page loading
+// Network-First with Cache Fallback for robust offline PWA support and instant online updates
 self.addEventListener("fetch", (event) => {
+  // Let browser extensions / Chrome schemes bypass service worker
+  if (event.request.url.startsWith('chrome-extension') || !event.request.url.startsWith('http')) {
+    return;
+  }
+
   if (event.request.mode === "navigate") {
     event.respondWith(
-      fetch(event.request).catch(() => {
-        return caches.match("/index.html");
-      })
+      fetch(event.request)
+        .then((response) => {
+          const copy = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+          return response;
+        })
+        .catch(() => {
+          return caches.match("/index.html");
+        })
     );
   } else {
-    event.respondWith(
-      caches.match(event.request).then((cachedResponse) => {
-        return cachedResponse || fetch(event.request);
-      })
-    );
+    // Cache local same-origin assets, let external or api calls proceed directly
+    if (event.request.url.startsWith(self.location.origin)) {
+      // Exclude API or dev server websocket connections if any
+      if (event.request.url.includes("/api/") || event.request.url.includes("socket.io") || event.request.url.includes("ws")) {
+        event.respondWith(fetch(event.request));
+        return;
+      }
+
+      event.respondWith(
+        fetch(event.request)
+          .then((response) => {
+            if (response && response.status === 200) {
+              const copy = response.clone();
+              caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+            }
+            return response;
+          })
+          .catch(() => {
+            return caches.match(event.request).then((cachedResponse) => {
+              return cachedResponse || new Response("Asset offline", { status: 503 });
+            });
+          })
+      );
+    } else {
+      event.respondWith(fetch(event.request));
+    }
   }
 });
