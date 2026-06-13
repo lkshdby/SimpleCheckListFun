@@ -748,7 +748,7 @@ export default function App() {
           // Request Periodic Sync if supported by browser
           if ("periodicSync" in reg) {
             (reg as any).periodicSync.register("checklist-reminder-sync", {
-              minInterval: 2 * 60 * 60 * 1000 // Query every 2 hours
+              minInterval: 1 * 60 * 60 * 1000 // Query every 1 hour
             }).then(() => {
               console.log("Periodic Sync registered successfully");
             }).catch((err: any) => {
@@ -926,6 +926,7 @@ export default function App() {
     // Initial Database Sync for Service Worker offline processing
     setDBValue("reminderEnabled", savedReminder);
     setDBValue("mainTitle", savedTitle || "Checklist");
+    setDBValue("todayCompleted", completedToday);
     setDBValue("items", freshItems);
     setDBValue("pos_streak", calculated.positiveStreak);
     setDBValue("neg_streak", calculated.negativeStreak);
@@ -944,7 +945,7 @@ export default function App() {
   }, []);
 
   // Periodic Reminder Loop checking rules:
-  // Starts from 8:00 AM, alerts every 2 hours if no activity since 6:00 AM, stops after 9:00 PM
+  // Starts from 8:00 AM, alerts every 1 hour if checklist is not fully complete, stops after 9:00 PM
   useEffect(() => {
     const checkAndTriggerReminder = () => {
       const isReminderEnabled = localStorage.getItem("reminderEnabled") === "true";
@@ -958,36 +959,66 @@ export default function App() {
         return;
       }
 
-      // Check for activity since 6:00 AM today
-      const sixAMToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 6, 0, 0, 0).getTime();
-      const lastActivityStr = localStorage.getItem("lastActivityTime");
-      const lastActivity = lastActivityStr ? parseInt(lastActivityStr, 10) : 0;
+      // Check if today is completed
+      const todayCompletedStr = localStorage.getItem("todayCompleted");
+      const isCompletedToday = todayCompletedStr === "true";
 
-      if (lastActivity >= sixAMToday) {
-        return; // Skip if they performed activity since 6:00 AM today
+      const activeTasks = items.filter(x => {
+        const title = x.title ? x.title.trim() : "";
+        if (!title) return false;
+        const isPlaceholder = title.toLowerCase().startsWith("task ") && title.length <= 7;
+        return !isPlaceholder;
+      });
+      const allChecked = activeTasks.length > 0 && activeTasks.every(x => x.isCompleted);
+
+      if (allChecked || isCompletedToday) {
+        return; // Skip if checklist is complete!
       }
 
       const lastReminderStr = localStorage.getItem("lastReminderTime");
       const lastReminder = lastReminderStr ? parseInt(lastReminderStr, 10) : 0;
       
-      const TWO_HOURS_MS = 2 * 60 * 60 * 1000;
+      const ONE_HOUR_MS = 1 * 60 * 60 * 1000;
       
-      if (now.getTime() - lastReminder >= TWO_HOURS_MS - 60000) {
-        if ("Notification" in window && Notification.permission === "granted") {
-          const reminderBody = generateReminderBody(items);
-          new Notification(`${mainTitle} Reminder ⏰`, {
-            body: reminderBody,
-            icon: "/logo_pwa.png",
-          });
-          const timeNow = now.getTime();
-          localStorage.setItem("lastReminderTime", String(timeNow));
-          setDBValue("lastReminderTime", timeNow);
-        }
+      if (now.getTime() - lastReminder >= ONE_HOUR_MS - 60000) {
+        const reminderBody = generateReminderBody(items);
+        const triggerSWNotification = () => {
+          if ("serviceWorker" in navigator && navigator.serviceWorker.ready) {
+            navigator.serviceWorker.ready.then((reg) => {
+              reg.showNotification(`${mainTitle} Reminder ⏰`, {
+                body: reminderBody,
+                icon: "/logo_pwa.png",
+                badge: "/logo_pwa.png",
+                tag: `reminder-${Date.now()}` // Dynamic tag to ensure notifications stack instead of replacing each other
+              }).catch(() => {
+                // Fallback to standard local notifications
+                if ("Notification" in window && Notification.permission === "granted") {
+                  new Notification(`${mainTitle} Reminder ⏰`, {
+                    body: reminderBody,
+                    icon: "/logo_pwa.png"
+                  });
+                }
+              });
+            });
+          } else {
+            if ("Notification" in window && Notification.permission === "granted") {
+              new Notification(`${mainTitle} Reminder ⏰`, {
+                body: reminderBody,
+                icon: "/logo_pwa.png"
+              });
+            }
+          }
+        };
+
+        triggerSWNotification();
+        const timeNow = now.getTime();
+        localStorage.setItem("lastReminderTime", String(timeNow));
+        setDBValue("lastReminderTime", timeNow);
       }
     };
 
     checkAndTriggerReminder();
-    const interval = setInterval(checkAndTriggerReminder, 60000); // Check precisely every minute
+    const interval = setInterval(checkAndTriggerReminder, 30000); // Check precisely every 30 seconds
     return () => clearInterval(interval);
   }, [items, mainTitle]);
 
@@ -1138,7 +1169,7 @@ export default function App() {
         
         // Show immediate feedback notification
         new Notification(`${mainTitle} Reminders Active! ⏰`, {
-          body: "Awesome! You will be reminded every 2 hours starting at 8 AM if there is no activity.",
+          body: "Awesome! You will be reminded every 1 hour starting at 8 AM until today's checklist is complete.",
           icon: "/logo_pwa.png",
         });
       } else {
@@ -1464,9 +1495,9 @@ export default function App() {
                 </label>
                 <div className="flex items-center justify-between p-3 rounded-xl bg-white border border-neutral-100 shadow-sm">
                   <div className="flex flex-col gap-0.5 max-w-[70%] font-sans">
-                    <span className="text-[13px] font-bold text-neutral-800">2-Hour Idle Alert</span>
+                    <span className="text-[13px] font-bold text-neutral-800">1-Hour Nudge Alert</span>
                     <p className="text-[11px] text-neutral-500 leading-normal font-sans">
-                      Reminds you every 2 hours if no tasks are done today yet.
+                      Reminds you every 1 hour if today's tasks are not fully completed yet.
                     </p>
                   </div>
                   <button

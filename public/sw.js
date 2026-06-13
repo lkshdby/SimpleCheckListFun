@@ -132,35 +132,39 @@ async function checkAndTriggerBackgroundReminder() {
   const currentHour = now.getHours();
 
   // reminders should start from 8:00 AM if there hasn't been any activity from 6:00 AM
-  // and send them every 2 hours if no activity is done till 9 PM.
+  // and send them every 1 hour if tasks are not complete till 9 PM.
   if (currentHour < 8 || currentHour >= 21) {
     return; // out of reminder target hours (8:00 AM -> 9:00 PM)
   }
 
-  // Get index for 6:00 AM today
-  const sixAMToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 6, 0, 0, 0).getTime();
-  const lastActivity = (await getDBValue("lastActivityTime")) || 0;
-
-  // "if there hasn't been any activity from 6:00 AM" (so if activity >= 6:00 AM today, we SKIP reminders)
-  if (lastActivity >= sixAMToday) {
-    return;
+  // Check if today is completed (by checking both DB state and active items)
+  const isCompletedToday = (await getDBValue("todayCompleted")) === true;
+  const items = await getDBValue("items") || [];
+  const activeTasks = items.filter(x => {
+    const title = x.title ? x.title.trim() : "";
+    if (!title) return false;
+    const isPlaceholder = title.toLowerCase().startsWith("task ") && title.length <= 7;
+    return !isPlaceholder;
+  });
+  const allChecked = activeTasks.length > 0 && activeTasks.every(x => x.isCompleted);
+  
+  if (allChecked || isCompletedToday) {
+    return; // Skip if checklist is complete!
   }
 
   const lastReminder = (await getDBValue("lastReminderTime")) || 0;
-  const TWO_HOURS_MS = 2 * 60 * 60 * 1000;
+  const ONE_HOUR_MS = 1 * 60 * 60 * 1000;
 
-  // Trigger every 2 hours (with a 2-minute margin for scheduling variations)
-  if (now.getTime() - lastReminder >= TWO_HOURS_MS - 120000) {
+  // Trigger every 1 hour (with a 2-minute margin for scheduling variations)
+  if (now.getTime() - lastReminder >= ONE_HOUR_MS - 120000) {
     if (self.Notification && self.Notification.permission === "granted") {
-      const items = await getDBValue("items") || [];
       const reminderText = generateReminderBody(items);
       
       await self.registration.showNotification(`${mainTitle} Reminder ⏰`, {
         body: reminderText,
         icon: "/logo_pwa.png",
         badge: "/logo_pwa.png",
-        tag: "checklist-activity-reminder",
-        renotify: true
+        tag: `reminder-${Date.now()}` // Dynamic tag to ensure notifications stack instead of replacing each other
       });
       await setDBValue("lastReminderTime", now.getTime());
     }
