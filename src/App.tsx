@@ -48,6 +48,64 @@ const checkPlaceholder = (title: string): boolean => {
   return trimmed.toLowerCase().startsWith("task ") && trimmed.length <= 7;
 };
 
+// Normalize and compact checklist items up to a strict 12-tile cap.
+// If compactNamed is true (or if there are named tasks beyond slot 4),
+// customized tasks are grouped contiguously so the grid expands/shrinks cleanly by 1 tile at a time.
+const normalizeChecklistItems = (rawItems: ChecklistItem[], forceCompact = false): ChecklistItem[] => {
+  const capped = (rawItems || []).slice(0, 12);
+  const namedItems = capped.filter((item) => !checkPlaceholder(item.title));
+  const hasNamedBeyondFour = capped.slice(4).some((item) => !checkPlaceholder(item.title));
+
+  if (forceCompact || namedItems.length >= 4 || hasNamedBeyondFour) {
+    const placeholders = capped.filter((item) => checkPlaceholder(item.title));
+    const result: ChecklistItem[] = [];
+
+    for (let i = 0; i < 12; i++) {
+      if (i < namedItems.length) {
+        result.push({
+          ...namedItems[i],
+          orderIndex: i
+        });
+      } else {
+        const pIdx = i - namedItems.length;
+        const existingPlaceholder = placeholders[pIdx];
+        result.push({
+          id: existingPlaceholder ? existingPlaceholder.id : `task-id-${i}-${Math.random().toString(36).substr(2, 9)}`,
+          title: `Task ${i + 1}`,
+          isCompleted: false,
+          orderIndex: i,
+          lastUpdated: existingPlaceholder ? existingPlaceholder.lastUpdated : Date.now()
+        });
+      }
+    }
+    return result;
+  }
+
+  // When fewer than 4 tasks are named and all reside within the first 4 slots,
+  // preserve exact positions among the first 4 slots so users can name Task 1..4 in any order.
+  const result: ChecklistItem[] = [];
+  for (let i = 0; i < 12; i++) {
+    if (i < capped.length) {
+      const isPlace = checkPlaceholder(capped[i].title);
+      result.push({
+        ...capped[i],
+        title: isPlace ? `Task ${i + 1}` : capped[i].title,
+        isCompleted: isPlace ? false : capped[i].isCompleted,
+        orderIndex: i
+      });
+    } else {
+      result.push({
+        id: `task-id-${i}-${Math.random().toString(36).substr(2, 9)}`,
+        title: `Task ${i + 1}`,
+        isCompleted: false,
+        orderIndex: i,
+        lastUpdated: Date.now()
+      });
+    }
+  }
+  return result;
+};
+
 const getPrimaryMessageWord = (title: string): string => {
   if (!title) return "";
   // Strip common emojis at the start/end
@@ -121,9 +179,9 @@ interface StreakMessageDetails {
 }
 
 const getStreakStatusMessage = (positiveStreak: number, negativeStreak: number, streakPauseActive?: boolean): StreakMessageDetails => {
-  if (streakPauseActive && positiveStreak >= 2) {
+  if (streakPauseActive && positiveStreak >= 1) {
     return { 
-      text: `Streak saved! Complete today's checklist or your 🔥 ${positiveStreak}-day streak is gone tomorrow! ⚠️`, 
+      text: `Streak saved! Complete today's checklist or your 🔥 ${positiveStreak}-day streak turns to 0 tomorrow! ⚠️`, 
       accentClass: "text-amber-600 dark:text-amber-500 font-extrabold animate-pulse", 
       icon: "⚠️" 
     };
@@ -148,14 +206,6 @@ const getStreakStatusMessage = (positiveStreak: number, negativeStreak: number, 
       return { text: `${positiveStreak} days of pure titanium discipline 💎`, accentClass: "text-cyan-600 dark:text-cyan-400 font-extrabold tracking-wide", icon: "💎" };
     }
     return { text: `${positiveStreak} days god-tier! A galaxy of consistency 🌌`, accentClass: "text-indigo-600 dark:text-indigo-400 font-black tracking-wider", icon: "🌌" };
-  } else if (negativeStreak > 0) {
-    if (negativeStreak === 1) {
-      return { text: "1 day off. Perfect moment for a dynamic comeback! 💪", accentClass: "text-neutral-500/80 font-semibold", icon: "💪" };
-    }
-    if (negativeStreak === 2) {
-      return { text: "2 days quiet. Let's break the cycle and win today! 💥", accentClass: "text-neutral-500/90 font-semibold", icon: "💥" };
-    }
-    return { text: `${negativeStreak} days paused. The best fresh start begins right now! 🌅`, accentClass: "text-neutral-600 dark:text-neutral-400 font-bold", icon: "🌅" };
   } else {
     return { text: "0 days streak. Let's lock in today's first win! 🎯", accentClass: "text-neutral-400 dark:text-neutral-500 font-medium", icon: "🎯" };
   }
@@ -192,34 +242,36 @@ const calculateStreakFromDates = (completedDatesStr: string[]): CalculatedStreak
   yesterday.setDate(yesterday.getDate() - 1);
   const yesterdayStr = yesterday.toDateString();
 
+  const dayBeforeYesterday = new Date(today);
+  dayBeforeYesterday.setDate(dayBeforeYesterday.getDate() - 2);
+  const dayBeforeYesterdayStr = dayBeforeYesterday.toDateString();
+
   const isCompletedToday = completedSet.has(todayStr);
   const isCompletedYesterday = completedSet.has(yesterdayStr);
+  const isCompletedDayBeforeYesterday = completedSet.has(dayBeforeYesterdayStr);
 
   let positiveStreak = 0;
   let streakPauseActive = false;
 
-  // 1. Determine if a pause/grace period is active TODAY
-  // A pause is active today if:
-  // - today is NOT completed
-  // - AND yesterday is NOT completed
-  // - AND there was a streak of at least 2 consecutive days prior to yesterday
-  if (!isCompletedToday && !isCompletedYesterday) {
-    const dayBeforeYesterday = new Date(today);
-    dayBeforeYesterday.setDate(dayBeforeYesterday.getDate() - 2);
-    const dayBeforeYesterday2 = new Date(today);
-    dayBeforeYesterday2.setDate(dayBeforeYesterday2.getDate() - 3);
-
-    if (completedSet.has(dayBeforeYesterday.toDateString()) && completedSet.has(dayBeforeYesterday2.toDateString())) {
-      streakPauseActive = true;
-    }
+  // 1. Determine if 1-day streak save is active TODAY:
+  // Today is not completed yet, yesterday was missed (1 day missed),
+  // and the day before yesterday was completed (so only 1 day missed so far; 2 consecutive missed days resets streak to 0).
+  if (!isCompletedToday && !isCompletedYesterday && isCompletedDayBeforeYesterday) {
+    streakPauseActive = true;
   }
 
-  // 2. Calculate positive streak traversing backwards
-  let startCheckDate = new Date(today);
-  if (!isCompletedToday) {
-    startCheckDate = yesterday;
+  // 2. If 2 consecutive completed days were missed (neither yesterday nor day before yesterday completed, and today not completed),
+  // the streak is 0.
+  if (!isCompletedToday && !isCompletedYesterday && !isCompletedDayBeforeYesterday) {
+    return {
+      positiveStreak: 0,
+      negativeStreak: 0,
+      streakPauseActive: false
+    };
   }
 
+  // 3. Calculate positive streak traversing backwards, allowing at most 1 missed day (1-day streak save)
+  const startCheckDate = isCompletedToday ? new Date(today) : new Date(yesterday);
   let pCheck = new Date(startCheckDate);
   let pStreak = 0;
   let gapAllowedUsed = false;
@@ -232,17 +284,16 @@ const calculateStreakFromDates = (completedDatesStr: string[]): CalculatedStreak
       pStreak++;
       pCheck.setDate(pCheck.getDate() - 1);
     } else {
-      // Gap day found (not completed). Can we apply our 1-day pause grace period?
+      // Gap day found (1 day missed). Can we apply our 1-day streak save?
       if (!gapAllowedUsed) {
         const prev1 = new Date(pCheck);
         prev1.setDate(prev1.getDate() - 1);
-        const prev2 = new Date(pCheck);
-        prev2.setDate(prev2.getDate() - 2);
 
-        if (completedSet.has(prev1.toDateString()) && completedSet.has(prev2.toDateString())) {
+        if (completedSet.has(prev1.toDateString())) {
           gapAllowedUsed = true;
           pCheck.setDate(pCheck.getDate() - 1);
         } else {
+          // 2 consecutive missed days turns streak prior to that point to 0
           break;
         }
       } else {
@@ -252,38 +303,9 @@ const calculateStreakFromDates = (completedDatesStr: string[]): CalculatedStreak
   }
   positiveStreak = pStreak;
 
-  // 3. Calculate negativeStreak
-  let negativeStreak = 0;
-  if (!isCompletedToday && !isCompletedYesterday && !streakPauseActive && completedSet.size > 0) {
-    // Find the oldest completed date to avoid counting days prior to the user's first completed task
-    let oldestTime = Infinity;
-    completedSet.forEach((dateStr) => {
-      const t = Date.parse(dateStr);
-      if (!isNaN(t) && t < oldestTime) {
-        oldestTime = t;
-      }
-    });
-
-    let nCheck = new Date(yesterday);
-    let nSafety = 0;
-    while (nSafety < 366) {
-      nSafety++;
-      // Stop counting if we have traversed past the oldest recorded completion time
-      if (nCheck.getTime() < oldestTime - 24 * 60 * 60 * 1000) {
-        break;
-      }
-      if (!completedSet.has(nCheck.toDateString())) {
-        negativeStreak++;
-        nCheck.setDate(nCheck.getDate() - 1);
-      } else {
-        break;
-      }
-    }
-  }
-
   return {
     positiveStreak,
-    negativeStreak,
+    negativeStreak: 0,
     streakPauseActive
   };
 };
@@ -609,7 +631,7 @@ function ChecklistCell({
       onDragStart={handleDragStart}
       onDrag={handleDrag}
       onDragEnd={handleDragEnd}
-      className={`relative flex flex-col landscape:flex-row items-center justify-between landscape:justify-start py-4 sm:py-5 px-3 landscape:py-4 landscape:px-4 rounded-[22px] select-none transition-[background-color,border-color,filter] duration-300 h-full w-full touch-none
+      className={`relative flex flex-col items-center justify-center gap-2 sm:gap-2.5 landscape:gap-1.5 sm:landscape:gap-2.5 py-3 sm:py-4 px-3 rounded-[22px] select-none transition-[background-color,border-color,filter] duration-300 h-full w-full touch-none
         ${isPlace 
           ? "bg-[#9E9E9E]/[0.02] opacity-70 border-[3px] border-dashed border-gray-200" 
           : isHoveredTarget
@@ -630,7 +652,7 @@ function ChecklistCell({
       onPointerLeave={handleCancel}
     >
       {/* Checkbox circle indicator */}
-      <div className="flex-1 landscape:flex-initial flex items-center justify-center shrink-0">
+      <div className="flex items-center justify-center shrink-0">
         <button
           type="button"
           disabled={isPlace}
@@ -638,7 +660,7 @@ function ChecklistCell({
             e.stopPropagation();
             onToggle();
           }}
-          className={`flex items-center justify-center rounded-full w-5.5 h-5.5 sm:w-6.5 sm:h-6.5 landscape:w-5 landscape:h-5 sm:landscape:w-6.5 sm:landscape:h-6.5 transition-all duration-200 shadow-sm
+          className={`flex items-center justify-center rounded-full w-6 h-6 sm:w-7 sm:h-7 landscape:w-5.5 landscape:h-5.5 sm:landscape:w-7 sm:landscape:h-7 transition-all duration-200 shadow-sm
             ${item.isCompleted 
               ? `${theme.accentClass} text-white scale-110 shadow-md` 
               : isPlace 
@@ -652,17 +674,17 @@ function ChecklistCell({
           }}
         >
           {item.isCompleted ? (
-            <Check size={11} className="stroke-[3.5] landscape:scale-95 sm:landscape:scale-100" />
+            <Check size={12} className="stroke-[3.5] landscape:scale-95 sm:landscape:scale-100" />
           ) : !isPlace ? (
-            <Check size={8.5} className="stroke-[3] opacity-25 landscape:scale-95 sm:landscape:scale-100" />
+            <Check size={9.5} className="stroke-[3] opacity-25 landscape:scale-95 sm:landscape:scale-100" />
           ) : null}
         </button>
       </div>
 
       {/* Task text title */}
-      <div className="flex-[1.5] landscape:flex-1 flex items-center justify-center landscape:justify-start w-full px-1 landscape:px-0 landscape:pl-3 min-w-0">
+      <div className="flex items-center justify-center w-full px-2 min-w-0">
         <p
-          className={`text-[17px] sm:text-[18px] md:text-[19px] landscape:text-[16px] sm:landscape:text-[18px] leading-tight select-none text-center landscape:text-left font-rounded font-medium break-words w-full
+          className={`text-[17px] sm:text-[18px] md:text-[19px] landscape:text-[16px] sm:landscape:text-[18px] leading-tight select-none text-center font-rounded font-medium break-words w-full
             ${isPlace 
               ? "text-neutral-900/25 font-medium" 
               : item.isCompleted
@@ -674,8 +696,6 @@ function ChecklistCell({
           {item.title}
         </p>
       </div>
-
-      {/* Invisible placeholder for safe spacing */}
     </motion.div>
   );
 }
@@ -812,26 +832,26 @@ export default function App() {
       }
     }
 
-    // Ensure list length is between 12 and 15 cells. Pad if under 12, shrink if over 15.
-    if (initialItems.length > 15) {
-      initialItems = initialItems.slice(0, 15);
-      localStorage.setItem("mishtiChecklistItems", JSON.stringify(initialItems));
-    } else if (initialItems.length < 12) {
-      const merged: ChecklistItem[] = [...initialItems];
-      for (let i = merged.length; i < 12; i++) {
-        merged.push({
-          id: `task-id-${i}-${Math.random().toString(36).substr(2, 9)}`,
-          title: `Task ${i + 1}`,
-          isCompleted: false,
-          orderIndex: i,
-          lastUpdated: Date.now()
-        });
-      }
-      initialItems = merged;
-      localStorage.setItem("mishtiChecklistItems", JSON.stringify(initialItems));
+    // Ensure list length is strictly 12 cells and normalize/compact named items
+    initialItems = normalizeChecklistItems(initialItems);
+    localStorage.setItem("mishtiChecklistItems", JSON.stringify(initialItems));
+
+    // 4. Global streak reset to 0 for all app instances & load completed date log strings
+    const GLOBAL_RESET_VERSION = "2026-12-09-reset-v1";
+    if (localStorage.getItem("streak_global_reset_version") !== GLOBAL_RESET_VERSION) {
+      localStorage.removeItem("completed_dates");
+      localStorage.setItem("pos_streak", "0");
+      localStorage.setItem("neg_streak", "0");
+      localStorage.setItem("todayCompleted", "false");
+      localStorage.setItem("streak_pause_active", "false");
+      localStorage.removeItem("saved_completed_dates");
+      localStorage.setItem("saved_pos_streak", "0");
+      localStorage.setItem("saved_neg_streak", "0");
+      localStorage.setItem("saved_today_completed", "false");
+      localStorage.setItem("saved_streak_pause_active", "false");
+      localStorage.setItem("streak_global_reset_version", GLOBAL_RESET_VERSION);
     }
 
-    // 4. Load or backfill completed date log strings
     const savedCompletedDatesStr = localStorage.getItem("completed_dates");
     let completedDates: string[] = [];
     if (savedCompletedDatesStr) {
@@ -839,24 +859,6 @@ export default function App() {
         completedDates = JSON.parse(savedCompletedDatesStr);
       } catch (e) {
         console.error(e);
-      }
-    } else {
-      // Backfill for existing users so they don't lose their currently accumulated streaks
-      const rawPos = localStorage.getItem("pos_streak");
-      if (rawPos) {
-        const legacyPos = parseInt(rawPos, 10);
-        if (legacyPos > 0) {
-          const isCompletedTodayYet = localStorage.getItem("todayCompleted") === "true";
-          const backfilled: string[] = [];
-          const startIndex = isCompletedTodayYet ? 0 : 1;
-          for (let i = startIndex; i < legacyPos + startIndex; i++) {
-            const d = new Date();
-            d.setDate(d.getDate() - i);
-            backfilled.push(d.toDateString());
-          }
-          completedDates = backfilled;
-          localStorage.setItem("completed_dates", JSON.stringify(completedDates));
-        }
       }
     }
 
@@ -1048,6 +1050,54 @@ export default function App() {
     setDBValue("streakPauseActive", calculated.streakPauseActive);
   };
 
+  // Evaluate checklist completion and sync today's streak state
+  const syncTodayCompletion = (currentItems: ChecklistItem[]) => {
+    const activeTasks = currentItems.filter((x) => !checkPlaceholder(x.title));
+    const allChecked = activeTasks.length > 0 && activeTasks.every((x) => x.isCompleted);
+
+    const todayStr = new Date().toDateString();
+    const savedCompletedDatesStr = localStorage.getItem("completed_dates");
+    let completedDates: string[] = [];
+    if (savedCompletedDatesStr) {
+      try {
+        completedDates = JSON.parse(savedCompletedDatesStr);
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    const completedSet = new Set(completedDates);
+    const wasCompletedToday = completedSet.has(todayStr);
+
+    if (allChecked) {
+      if (!wasCompletedToday) {
+        playHaptic("heavy");
+        setShowCelebration(true);
+        setTodayCompleted(true);
+        localStorage.setItem("todayCompleted", "true");
+
+        completedSet.add(todayStr);
+        const updatedDates = Array.from(completedSet);
+        localStorage.setItem("completed_dates", JSON.stringify(updatedDates));
+        updateStreakFromDates(updatedDates);
+
+        setTimeout(() => {
+          setShowCelebration(false);
+        }, 3000);
+      }
+    } else {
+      if (wasCompletedToday) {
+        setTodayCompleted(false);
+        localStorage.setItem("todayCompleted", "false");
+
+        completedSet.delete(todayStr);
+        const updatedDates = Array.from(completedSet);
+        localStorage.setItem("completed_dates", JSON.stringify(updatedDates));
+        updateStreakFromDates(updatedDates);
+      }
+    }
+  };
+
   // Toggle checklist check state
   const handleToggle = (item: ChecklistItem) => {
     const isPlace = checkPlaceholder(item.title);
@@ -1067,61 +1117,7 @@ export default function App() {
     });
 
     saveItems(updated);
-
-    // Recalculate completions & update positive/negative streaks in real-time
-    const activeTasks = updated.filter((x) => !checkPlaceholder(x.title));
-    const allChecked = activeTasks.length > 0 && activeTasks.every((x) => x.isCompleted);
-
-    const todayStr = new Date().toDateString();
-    
-    // Get current completed dates from localStorage
-    const savedCompletedDatesStr = localStorage.getItem("completed_dates");
-    let completedDates: string[] = [];
-    if (savedCompletedDatesStr) {
-      try {
-        completedDates = JSON.parse(savedCompletedDatesStr);
-      } catch (e) {
-        console.error(e);
-      }
-    }
-    
-    const completedSet = new Set(completedDates);
-    const wasCompletedToday = completedSet.has(todayStr);
-
-    if (allChecked) {
-      if (!wasCompletedToday) {
-        playHaptic("heavy");
-        setShowCelebration(true);
-        setTodayCompleted(true);
-        localStorage.setItem("todayCompleted", "true");
-
-        // Add today to the completed dates list
-        completedSet.add(todayStr);
-        const updatedDates = Array.from(completedSet);
-        localStorage.setItem("completed_dates", JSON.stringify(updatedDates));
-
-        // Re-calculate all streaks
-        updateStreakFromDates(updatedDates);
-
-        // Auto dismiss modal celebration screen after 3 seconds
-        setTimeout(() => {
-          setShowCelebration(false);
-        }, 3000);
-      }
-    } else {
-      if (wasCompletedToday) {
-        setTodayCompleted(false);
-        localStorage.setItem("todayCompleted", "false");
-
-        // Remove today from the completed dates list
-        completedSet.delete(todayStr);
-        const updatedDates = Array.from(completedSet);
-        localStorage.setItem("completed_dates", JSON.stringify(updatedDates));
-
-        // Re-calculate all streaks
-        updateStreakFromDates(updatedDates);
-      }
-    }
+    syncTodayCompletion(updated);
   };
 
   // Drag and Drop card swaps reordering
@@ -1132,10 +1128,14 @@ export default function App() {
       next[fromIndex] = next[toIndex];
       next[toIndex] = temp;
       
-      const updated = next.map((item, idx) => ({
-        ...item,
-        orderIndex: idx,
-      }));
+      const updated = next.map((item, idx) => {
+        const isPlace = checkPlaceholder(item.title);
+        return {
+          ...item,
+          title: isPlace ? `Task ${idx + 1}` : item.title,
+          orderIndex: idx,
+        };
+      });
       
       saveItems(updated);
       return updated;
@@ -1184,7 +1184,7 @@ export default function App() {
 
   // Backup state
   const handleSaveBackup = () => {
-    const titlesArray = items.map((x) => x.title);
+    const titlesArray = items.slice(0, 12).map((x) => x.title);
     localStorage.setItem("savedTaskTitles", JSON.stringify(titlesArray));
     
     // Backup completed dates log
@@ -1205,19 +1205,17 @@ export default function App() {
   const handleRestoreBackup = () => {
     if (backupData.length === 0) return;
 
-    const restored: ChecklistItem[] = [];
-    const targetLength = Math.max(12, Math.min(15, backupData.length));
-    
-    for (let i = 0; i < targetLength; i++) {
+    const rawRestored: ChecklistItem[] = [];
+    for (let i = 0; i < 12; i++) {
       if (i < items.length) {
-        restored.push({
+        rawRestored.push({
           ...items[i],
           title: i < backupData.length ? backupData[i] : `Task ${i + 1}`,
           isCompleted: false, // Reset completion state upon restore to start fresh
           lastUpdated: Date.now()
         });
       } else {
-        restored.push({
+        rawRestored.push({
           id: `task-id-${i}-${Math.random().toString(36).substr(2, 9)}`,
           title: i < backupData.length ? backupData[i] : `Task ${i + 1}`,
           isCompleted: false,
@@ -1227,6 +1225,7 @@ export default function App() {
       }
     }
 
+    const restored = normalizeChecklistItems(rawRestored);
     saveItems(restored);
 
     // Read saved completed dates log if it exists
@@ -1291,11 +1290,15 @@ export default function App() {
   const handleSaveTaskName = () => {
     if (!editingItem) return;
 
-    const updated = items.map((x) => {
+    const wasNamed = !checkPlaceholder(editingItem.title);
+    const nextTitle = editTitle.trim() || `Task ${editingItem.orderIndex + 1}`;
+    const isNowPlaceholder = checkPlaceholder(nextTitle);
+
+    const updatedRaw = items.map((x) => {
       if (x.id === editingItem.id) {
         return {
           ...x,
-          title: editTitle.trim() || `Task ${x.orderIndex + 1}`,
+          title: nextTitle,
           isCompleted: false, // reset if name alters
           lastUpdated: Date.now()
         };
@@ -1303,30 +1306,41 @@ export default function App() {
       return x;
     });
 
-    saveItems(updated);
+    // If a customized task was cleared/deleted back to a placeholder, force compaction so the slot hides and the grid shrinks
+    const normalized = normalizeChecklistItems(updatedRaw, wasNamed && isNowPlaceholder);
+    saveItems(normalized);
+    syncTodayCompletion(normalized);
     setEditingItem(null);
   };
 
-  // Dynamic 1-row extension (adds 3 customizable items to support up to 15 tasks)
-  const handleAddRow = () => {
-    if (items.length >= 15) return;
+  // Clear / Remove a customized task back to placeholder and shrink the grid
+  const handleClearTask = () => {
+    if (!editingItem) return;
 
-    const currentLength = items.length;
-    const newItems = [...items];
-    for (let i = 0; i < 3; i++) {
-      const idx = currentLength + i;
-      newItems.push({
-        id: `task-id-${idx}-${Math.random().toString(36).substr(2, 9)}`,
-        title: `Task ${idx + 1}`,
-        isCompleted: false,
-        orderIndex: idx,
-        lastUpdated: Date.now()
-      });
-    }
-    saveItems(newItems);
-    playHaptic("heavy");
-    alert("🎉 One more row of tasks (total 15 tasks) has been unlocked and added successfully! Tap and hold any new block to customize it!");
+    const updatedRaw = items.map((x) => {
+      if (x.id === editingItem.id) {
+        return {
+          ...x,
+          title: `Task ${x.orderIndex + 1}`,
+          isCompleted: false,
+          lastUpdated: Date.now()
+        };
+      }
+      return x;
+    });
+
+    const normalized = normalizeChecklistItems(updatedRaw, true);
+    saveItems(normalized);
+    syncTodayCompletion(normalized);
+    playHaptic("medium");
+    setEditingItem(null);
   };
+
+  // Calculate visible tiles (4 by default, expanding by +1 up to 12 as tasks are named)
+  const namedCount = items.slice(0, 12).filter((item) => !checkPlaceholder(item.title)).length;
+  const visibleCount = namedCount < 4 ? 4 : Math.min(12, namedCount + 1);
+  const visibleItems = items.slice(0, visibleCount);
+  const numColumns = Math.max(1, Math.ceil(visibleItems.length / 4));
 
   return (
     <div className={`relative h-screen h-[100dvh] w-screen flex flex-col justify-between overflow-hidden pt-safe pb-safe shadow-inner transition-colors duration-1000 bg-gradient-to-tr ${activeTheme.bgGradient}`}>
@@ -1370,15 +1384,16 @@ export default function App() {
         </div>
       </header>
 
-      {/* Grid of 4 to 5 rows x 3 columns */}
-      <main className="flex-1 min-h-0 w-full max-w-5xl mx-auto px-4 sm:px-6 pb-2 sm:pb-3 landscape:pb-2 sm:landscape:pb-3 overflow-hidden flex flex-col gap-2">
+      {/* Auto-Adjusting Column-First Grid (4 rows x 1..3 columns, 4 to 12 tiles) */}
+      <main className="flex-1 min-h-0 w-full max-w-6xl mx-auto px-4 sm:px-6 pb-2 sm:pb-3 landscape:pb-2 sm:landscape:pb-3 overflow-hidden flex flex-col">
         <div 
-          className="grid grid-cols-3 gap-2 sm:gap-3 landscape:gap-3 sm:landscape:gap-3 w-full flex-1 min-h-0"
+          className="grid grid-flow-col gap-2.5 sm:gap-3.5 landscape:gap-2.5 sm:landscape:gap-3.5 w-full flex-1 min-h-0"
           style={{
-            gridTemplateRows: `repeat(${Math.ceil(items.length / 3)}, minmax(0, 1fr))`
+            gridTemplateRows: "repeat(4, minmax(0, 1fr))",
+            gridTemplateColumns: `repeat(${numColumns}, minmax(0, 1fr))`
           }}
         >
-          {items.slice(0, 15).map((item, idx) => (
+          {visibleItems.map((item, idx) => (
             <ChecklistCell
               key={item.id}
               item={item}
@@ -1386,7 +1401,7 @@ export default function App() {
               theme={activeTheme}
               onToggle={() => handleToggle(item)}
               onEdit={() => {
-                setEditTitle(item.title);
+                setEditTitle(checkPlaceholder(item.title) ? "" : item.title);
                 setEditingItem(item);
               }}
               onSwap={handleSwap}
@@ -1397,19 +1412,6 @@ export default function App() {
             />
           ))}
         </div>
-
-        {/* Dynamic Add Row Extension Button */}
-        {items.length < 15 && items.filter(x => !checkPlaceholder(x.title)).length >= 12 && (
-          <motion.button
-            initial={{ opacity: 0, scale: 0.95 }}
-            animate={{ opacity: 1, scale: 1 }}
-            type="button"
-            onClick={handleAddRow}
-            className="mx-auto flex items-center gap-1.5 px-5 py-2.5 rounded-full border border-orange-200 bg-white hover:bg-orange-50/50 text-orange-600 font-bold active:scale-95 transition-all text-[12.5px] shadow-sm select-none shrink-0 font-sans mt-0.5 cursor-pointer"
-          >
-            ✨ Add 1 More Row (Support 15 Tasks)
-          </motion.button>
-        )}
       </main>
 
       {/* Immersive Bottom Helper bar for setting trigger */}
@@ -1614,7 +1616,13 @@ export default function App() {
                   type="text"
                   value={editTitle}
                   onChange={(e) => setEditTitle(e.target.value)}
-                  placeholder="E.g. Brush teeth"
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      handleSaveTaskName();
+                    }
+                  }}
+                  placeholder={`E.g. Brush teeth (leave blank to clear Task ${editingItem.orderIndex + 1})`}
                   className="w-full px-4 py-3 rounded-2xl bg-white border border-neutral-100 shadow-sm text-neutral-800 font-semibold text-lg focus:outline-none focus:ring-2 focus:ring-neutral-200"
                   autoFocus
                 />
@@ -1624,18 +1632,27 @@ export default function App() {
                 💡 Note: Main page tasks can only be launched into edit-mode with a gentle "press-and-hold" long gesture, preventing young children from editing items by accident!
               </p>
 
-              <div className="flex gap-3 pt-2 font-sans">
+              <div className="flex flex-wrap gap-2.5 pt-2 font-sans">
+                {!checkPlaceholder(editingItem.title) && (
+                  <button
+                    type="button"
+                    onClick={handleClearTask}
+                    className="px-4 py-3.5 rounded-2xl bg-red-50/70 border border-red-100 text-red-600 hover:bg-red-100/70 active:scale-95 transition-all font-semibold text-sm cursor-pointer"
+                  >
+                    Clear Task
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setEditingItem(null)}
-                  className="flex-1 py-3.5 rounded-2xl bg-white border border-neutral-100 text-neutral-600 hover:bg-neutral-50 active:scale-95 transition-all font-semibold"
+                  className="flex-1 py-3.5 rounded-2xl bg-white border border-neutral-100 text-neutral-600 hover:bg-neutral-50 active:scale-95 transition-all font-semibold cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="button"
                   onClick={handleSaveTaskName}
-                  className={`flex-1 py-3.5 rounded-2xl text-white font-semibold shadow hover:brightness-105 active:scale-95 transition-all ${activeTheme.accentClass}`}
+                  className={`flex-1 py-3.5 rounded-2xl text-white font-semibold shadow hover:brightness-105 active:scale-95 transition-all cursor-pointer ${activeTheme.accentClass}`}
                 >
                   Save Task
                 </button>
